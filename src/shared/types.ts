@@ -2845,10 +2845,11 @@ export interface ExtensionConfig {
 	/** Global cap on simultaneously-running subagent tasks within a single run. Defaults to 20. */
 	globalConcurrencyLimit?: number;
 	/**
-	 * Global default runtime deadline in milliseconds, used when neither the call
-	 * (`timeoutMs`/`maxRuntimeMs`) nor the selected agent provides a timeout. It applies
-	 * to foreground launches, background single-agent runs and resumes, and each child of
-	 * an async composite; the composite itself stays unbounded at the top level.
+	 * Global default runtime deadline in milliseconds for foreground launches and
+	 * plain single-agent async runs when neither the call (`timeoutMs`/`maxRuntimeMs`)
+	 * nor the selected agent provides a timeout. Without a configured deadline,
+	 * these launches are unbounded. Explicit call values and agent frontmatter
+	 * defaults still win. Composite async runs stay unbounded at the top level.
 	 * Must be a positive integer; invalid values are ignored.
 	 */
 	timeoutMs?: number;

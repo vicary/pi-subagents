@@ -407,7 +407,7 @@ describe("the parent session's subagent tools", () => {
 		assert.doesNotMatch(notice!, /Results are evidence|Reviewer findings|A failed run blocks its lane/);
 	});
 
-	it("give default background launches and resumes no deadline with a UI and 30 minutes without one, and keep an agent's own timeoutMs on resume", { timeout: 120_000 }, async () => {
+	it("give default background launches and resumes no deadline with or without a UI, and keep an agent's own timeoutMs on resume", { timeout: 120_000 }, async () => {
 		for (const ui of [true, false]) {
 			mockPi.reset();
 			mockPi.onCall({ output: "done" });
@@ -423,7 +423,7 @@ describe("the parent session's subagent tools", () => {
 			steps.push(["subagent_resume", { id, message: "More" }], ["subagent_resume", { id: timedId, message: "More" }], "resumed");
 			await session.prompt("go");
 			const [, launched, , resumed, resumedTimed] = results(session);
-			assert.deepEqual([launched!.timeoutMs, resumed!.timeoutMs], ui ? [undefined, undefined] : [1_800_000, 1_800_000], results(session).map((reply) => reply.text).join("\n---\n"));
+			assert.deepEqual([launched!.timeoutMs, resumed!.timeoutMs], [undefined, undefined], results(session).map((reply) => reply.text).join("\n---\n"));
 			assert.equal(resumedTimed!.timeoutMs, 7_200_000, resumedTimed!.text);
 		}
 	});
@@ -541,8 +541,10 @@ describe("the parent session's subagent tools", () => {
 		assert.equal(launched!.isError, false, launched!.text);
 		const runId = fs.readdirSync(sessionDir).find((name) => name !== "forks");
 		assert.ok(runId, launched!.text);
-		const folder = path.join(sessionDir, runId, "forks");
+		const folder = path.join(sessionDir, runId);
 		assert.ok(launched!.text.split("\n").some((line) => line.startsWith("Fork: the child got a copy of this session (") && (line.includes(` under ${folder};`) || line.includes(` under ${folder}.`))), launched!.text);
+		assert.doesNotMatch(launched!.text, /delete its <run id> folder/);
+		assert.match(launched!.text, /Keep copies needed for active runs or later resumption/);
 	});
 
 	it("give a whole workflow the deadline in options.timeoutMs, and run a workflow another extension registered by name", { timeout: 60_000 }, async () => {

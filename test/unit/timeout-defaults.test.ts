@@ -1,30 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-	DEFAULT_FOREGROUND_TIMEOUT_MS,
-	resolveSingleAgentLaunchTimeout,
-} from "../../src/runs/foreground/subagent-executor.ts";
-import { DEFAULT_ASYNC_TIMEOUT_MS } from "../../src/runs/background/async-execution.ts";
+import { resolveSingleAgentLaunchTimeout } from "../../src/runs/foreground/subagent-executor.ts";
 import { resolveConfigDefaultTimeoutMs } from "../../src/extension/config.ts";
 
 describe("single-agent launch timeout wiring", () => {
-	it("async runs default to DEFAULT_ASYNC_TIMEOUT_MS when no explicit/agent timeout", () => {
-		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true), {
-			timeoutMs: DEFAULT_ASYNC_TIMEOUT_MS,
-		});
+	it("leaves async and foreground runs unbounded when no deadline is configured", () => {
+		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true), {});
+		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false), {});
 	});
 
-	it("foreground runs default to DEFAULT_FOREGROUND_TIMEOUT_MS when no explicit/agent timeout", () => {
-		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false), {
-			timeoutMs: DEFAULT_FOREGROUND_TIMEOUT_MS,
-		});
-	});
-
-	it("gives an interactive session's async runs no default deadline, while config, explicit and foreground deadlines still apply", () => {
+	it("leaves interactive runs unbounded unless config or explicit deadlines apply", () => {
 		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true, undefined, true), {});
 		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true, 5_400_000, true), { timeoutMs: 5_400_000 });
 		assert.deepEqual(resolveSingleAgentLaunchTimeout({ timeoutMs: 5_000 }, true, undefined, true), { timeoutMs: 5_000 });
-		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false, undefined, true), { timeoutMs: DEFAULT_FOREGROUND_TIMEOUT_MS });
+		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false, undefined, true), {});
 	});
 
 	it("explicit timeoutMs wins over the async default", () => {
@@ -91,7 +80,7 @@ describe("single-agent launch timeout wiring", () => {
 
 	const NINETY_MIN = 90 * 60 * 1000;
 
-	it("applies the global config default in place of the foreground backstop", () => {
+	it("applies the global config default to foreground runs", () => {
 		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false, NINETY_MIN), {
 			timeoutMs: NINETY_MIN,
 		});
@@ -108,7 +97,7 @@ describe("single-agent launch timeout wiring", () => {
 		);
 	});
 
-	it("applies the global config default in place of the single-agent async backstop", () => {
+	it("applies the global config default to single-agent async runs", () => {
 		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true, NINETY_MIN), {
 			timeoutMs: NINETY_MIN,
 		});

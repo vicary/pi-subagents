@@ -281,7 +281,7 @@ export function coreFronts(options: CoreToolOptions = {}): Front[] {
 
 function forkNote(fork: { sessionBytes: number; folder: string; freeBytes?: number }): string {
 	const free = fork.freeBytes === undefined ? "" : `; ${formatByteSize(fork.freeBytes)} free on that disk`;
-	return `Fork: the child got a copy of this session (${formatByteSize(fork.sessionBytes)}) under ${fork.folder}${free}. Once a forked child is accepted or dropped and won't be resumed, delete its <run id> folder there; never one whose run is still active.`;
+	return `Fork: the child got a copy of this session (${formatByteSize(fork.sessionBytes)}) under ${fork.folder}${free}. Keep copies needed for active runs or later resumption.`;
 }
 
 /** What the session knows about a launch that its reply should say. */

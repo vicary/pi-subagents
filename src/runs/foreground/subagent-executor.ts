@@ -51,7 +51,7 @@ import {
 	type SequentialStep,
 } from "../../shared/settings.ts";
 import { normalizeSkillInput } from "../../agents/skills.ts";
-import { buildAsyncRunnerSteps, DEFAULT_ASYNC_TIMEOUT_MS, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerPreflight, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
+import { buildAsyncRunnerSteps, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerPreflight, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
 import { updateActiveRunIndex } from "../background/active-run-index.ts";
 import { steeringReceipt } from "../background/steering.ts";
 import type { WaitExecute } from "../background/wait-tool.ts";
@@ -3291,8 +3291,6 @@ function validateLaunchOutputSchemaOverrides(params: SubagentParamsLike): string
 	return undefined;
 }
 
-export const DEFAULT_FOREGROUND_TIMEOUT_MS = 30 * 60 * 1000;
-
 /**
  * Maximum delay a Node.js timer accepts. Values above the 32-bit signed integer
  * ceiling overflow `setTimeout`, which silently clamps the delay to ~1ms and
@@ -3331,19 +3329,18 @@ export function resolveForegroundTimeout(params: SubagentParamsLike, defaultTime
 
 /**
  * Resolve the effective launch timeout for a single-agent run, applying the
- * async/foreground default when neither the caller nor the agent set one.
+ * configured default when neither the caller nor the agent set one.
  *
  * A global config default (`config.timeoutMs`, passed as `configDefaultTimeoutMs`)
- * replaces the built-in 30-minute backstop wherever a concrete default is applied.
+ * applies where a concrete default is configured.
+ * The async default is deliberately applied only to plain single-agent launches.
  * Composite launches keep their top-level execution unbounded when no timeout is
  * set — even with a config default — while their runner children resolve separate
  * deadlines. Exported so the executor wiring is directly testable.
  */
-export function resolveSingleAgentLaunchTimeout(params: SubagentParamsLike, async: boolean, configDefaultTimeoutMs?: number, interactive = false): { timeoutMs?: number; error?: string } {
+export function resolveSingleAgentLaunchTimeout(params: SubagentParamsLike, async: boolean, configDefaultTimeoutMs?: number, _interactive = false): { timeoutMs?: number; error?: string } {
 	const isComposite = (params.chain?.length ?? 0) > 0 || (params.tasks?.length ?? 0) > 0 || params.workflowScript !== undefined;
-	const foregroundDefault = configDefaultTimeoutMs ?? DEFAULT_FOREGROUND_TIMEOUT_MS;
-	const asyncSingleDefault = configDefaultTimeoutMs ?? (interactive ? undefined : DEFAULT_ASYNC_TIMEOUT_MS);
-	const defaultTimeoutMs = !async ? foregroundDefault : isComposite ? undefined : asyncSingleDefault;
+	const defaultTimeoutMs = !async || !isComposite ? configDefaultTimeoutMs : undefined;
 	return resolveForegroundTimeout(params, defaultTimeoutMs);
 }
 
@@ -5921,7 +5918,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				const overflowError = timerDelayOverflowError(name, value);
 				if (overflowError) return buildRequestedModeError(requestParams, overflowError);
 			}
-			const timeout = requestParams.timeoutMs ?? requestParams.maxRuntimeMs ?? (requestParams.async === false ? resolveConfigDefaultTimeoutMs(deps.config.timeoutMs) ?? DEFAULT_FOREGROUND_TIMEOUT_MS : undefined);
+			const timeout = requestParams.timeoutMs ?? requestParams.maxRuntimeMs ?? (requestParams.async === false ? resolveConfigDefaultTimeoutMs(deps.config.timeoutMs) : undefined);
 			const workflowUsageBudget = validateUsageBudgetConfig(requestParams.usageBudget ?? deps.config.usageBudget, requestParams.usageBudget ? "usageBudget" : "config.usageBudget");
 			if (workflowUsageBudget.error) return buildRequestedModeError(requestParams, workflowUsageBudget.error);
 			const workflowCwd = resolveRequestedCwd(parentCwd, requestParams.cwd);
@@ -8156,6 +8153,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		// blocks are stripped from the inherited transcript by the resolver (they are bound
 		// to the parent session), which is not a reason to disable the child's own reasoning.
 		let sessionRunId: string | undefined;
+		let sessionDirForIndex: (index?: number) => string;
 		let forkSessionsDir: string | undefined;
 		try {
 			assertLaunchableAgentsAllowedBeforeFork();
@@ -8171,7 +8169,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						if (!sessionRunId) throw new Error("A fork session was requested before the launch's run id was assigned.");
 						return sessionRunId;
 					},
-					forksDir: () => forkSessionsDir,
+					...(effectiveParams.sessionDir || deps.config.defaultSessionDir
+						? { sessionDirForIndex: (index?: number) => sessionDirForIndex(index) }
+						: {}),
 				},
 			);
 			prepareForkSessionForIndex = forkContextResolver.prepareSessionForIndex;
@@ -8306,7 +8306,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		}
 		// With a configured session directory, fork copies go inside this run's own root, which the
 		// fleet, the inspector and fork cleanup already read; otherwise they stay next to the parent session.
-		if (effectiveParams.sessionDir || deps.config.defaultSessionDir) forkSessionsDir = path.join(sessionRoot, "forks");
+		if (effectiveParams.sessionDir || deps.config.defaultSessionDir) forkSessionsDir = sessionRoot;
 		try {
 			fs.mkdirSync(sessionRoot, { recursive: true });
 		} catch (error) {
@@ -8318,7 +8318,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				contextPolicy.contextSummary,
 			);
 		}
-		const sessionDirForIndex = (idx?: number) =>
+		sessionDirForIndex = (idx?: number) =>
 			path.join(sessionRoot, `run-${idx ?? 0}`);
 		const forkSessionFileForTask: ForkSessionFileForTask = (agentName, idx = 0) => {
 			if (!shouldForkAgent(contextPolicy, agentName)) return undefined;

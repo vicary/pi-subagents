@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, DEFAULT_ASYNC_TIMEOUT_MS, emitProcessTerminalEvent, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerLogPaths, resolveAsyncRunnerPreflight } from "../../src/runs/background/async-execution.ts";
+import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, emitProcessTerminalEvent, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerLogPaths, resolveAsyncRunnerPreflight } from "../../src/runs/background/async-execution.ts";
 import { acquireActiveAsyncCapacity, getActiveAsyncCapacitySnapshot } from "../../src/runs/background/active-async-capacity.ts";
 import type { AgentConfig } from "../../src/agents/agents.ts";
 import { DEFAULT_ARTIFACT_CONFIG, DIRS, SUBAGENT_PROCESS_TERMINAL_EVENT } from "../../src/shared/types.ts";
@@ -259,10 +259,10 @@ describe("async runner execution", () => {
 		});
 
 		assert.ok("steps" in result, "expected successful step build");
-		assert.equal(result.steps[0]?.timeoutMs, DEFAULT_ASYNC_TIMEOUT_MS);
+		assert.equal(result.steps[0]?.timeoutMs, undefined);
 		const parallel = result.steps[1];
 		assert.ok(parallel && "parallel" in parallel && Array.isArray(parallel.parallel));
-		assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [DEFAULT_ASYNC_TIMEOUT_MS, 7_000]);
+		assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [undefined, 7_000]);
 	});
 
 	it("gives async children no default deadline in an interactive session, keeping agent-level deadlines", () => {
@@ -279,7 +279,7 @@ describe("async runner execution", () => {
 		assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [undefined, 7_000]);
 	});
 
-	it("bounds async children with config timeoutMs when their agent sets none, in any session", () => {
+	it("keeps async composite children unbounded unless their agent sets a deadline", () => {
 		for (const interactive of [true, false]) {
 			const result = buildAsyncRunnerSteps("config-timeout-run", {
 				chain: [{ parallel: [{ agent: "default-worker", task: "default" }, { agent: "custom-worker", task: "custom" }] }],
@@ -292,7 +292,7 @@ describe("async runner execution", () => {
 			assert.ok("steps" in result, "expected successful step build");
 			const parallel = result.steps[0];
 			assert.ok(parallel && "parallel" in parallel && Array.isArray(parallel.parallel));
-			assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [5_400_000, 7_000]);
+			assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [undefined, 7_000]);
 		}
 	});
 

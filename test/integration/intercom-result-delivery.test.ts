@@ -623,7 +623,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 			}
 			const status = JSON.parse(fs.readFileSync(path.join(continuationAsyncDir, "status.json"), "utf-8")) as { timeoutMs?: number; steps?: Array<{ externalJob?: Record<string, unknown> }> };
 			assert.equal(followUps, 1);
-			assert.equal(status.timeoutMs, 1_800_000, "a follow-up from a session without a UI keeps the 30-minute default");
+			assert.equal(status.timeoutMs, undefined, "a follow-up without an explicit deadline remains unbounded");
 			assert.equal(status.steps?.[0]?.externalJob?.operation, "follow-up");
 			assert.equal(status.steps?.[0]?.externalJob?.parentProviderJobId, "job-parent");
 			assert.equal(status.steps?.[0]?.externalJob?.requestDigest, requestDigest);
@@ -1318,7 +1318,8 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 			revivedId = result.details?.asyncId;
 			assert.ok(revivedId);
 			const resultPath = path.join(RESULTS_DIR, `${revivedId}.json`);
-			await waitForFile(resultPath);
+			// This observes runner startup, native Git worktree setup and patch capture too.
+			await waitForFile(resultPath, process.platform === "win32" ? 30_000 : 10_000);
 			const status = await waitForStatus(path.join(ASYNC_DIR, revivedId, "status.json"), (candidate) => candidate.state === "complete");
 			assert.equal(fs.existsSync(path.join(tempDir, "feature.txt")), false);
 			assert.equal(status.parallelHandoff?.changedPatches, 1);

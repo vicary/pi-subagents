@@ -282,7 +282,11 @@ Package skill content.
 		const finished = `fork-finished-${process.pid}`;
 		const recent = `fork-recent-${process.pid}`;
 		for (const runId of [finished, recent]) writeFile(copy(runId), "{}\n");
+		const configuredCopy = path.join(defaultSessionDir, `configured-${process.pid}`, "run-0", "child.jsonl");
+		writeFile(configuredCopy, "{}\n");
 		const oldTime = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+		fs.utimesSync(configuredCopy, oldTime, oldTime);
+		fs.utimesSync(path.dirname(configuredCopy), oldTime, oldTime);
 		fs.utimesSync(copy(finished), oldTime, oldTime);
 		fs.utimesSync(path.dirname(copy(finished)), oldTime, oldTime);
 
@@ -290,6 +294,7 @@ Package skill content.
 
 		assert.equal(fs.existsSync(path.dirname(copy(finished))), false);
 		assert.equal(fs.existsSync(copy(recent)), true);
+		assert.equal(fs.existsSync(configuredCopy), true);
 	});
 
 	it("resolves configured artifact directory preferences", () => {

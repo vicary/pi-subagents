@@ -1244,14 +1244,14 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 	it("keeps a background forked child's session under defaultSessionDir", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
 		const sessionsDir = path.join(tempDir, "child-sessions");
 		const { id, status } = await launchForkWithSessionDir("parent-fork-default-dir", { defaultSessionDir: sessionsDir });
-		assert.equal(status.steps?.[0]?.sessionFile, path.join(sessionsDir, id, "forks", id, "forked.jsonl"));
+		assert.equal(status.steps?.[0]?.sessionFile, path.join(sessionsDir, id, "run-0", "forked.jsonl"));
 	});
 
 	it("keeps a forked child's session launched with sessionDir where the fleet and inspector read the run's transcripts", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
 		const sessionsDir = path.join(tempDir, "explicit-sessions");
 		const { id, status, sessionRoot } = await launchForkWithSessionDir("parent-fork-explicit-dir", {}, { sessionDir: sessionsDir });
 		const sessionFile = status.steps?.[0]?.sessionFile;
-		assert.equal(sessionFile, path.join(sessionsDir, id, "forks", id, "forked.jsonl"));
+		assert.equal(sessionFile, path.join(sessionsDir, id, "run-0", "forked.jsonl"));
 		assert.deepEqual(readSessionMessagesTail(sessionFile!, 5, [sessionRoot!]).warnings, []);
 	});
 

@@ -1,0 +1,865 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b7ecfc26035723413190568abfbf9e13440fc65b..907ef1f768d2c191112869c9c6ca595fa05a5584 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -8,6 +8,8 @@
+ 
+ ## [0.91.0] - 2026-12-20
+ 
++**Fork difference:** Unlike the upstream description below, this fork has no implicit 30-minute runtime kill for foreground or headless runs. Configured global deadlines do not apply to native async composite children; explicit and agent deadlines still apply.
++
+ ### Highlights
+ 
+ - Your agent gets nine small tools in place of 0.90's one large tool and its skill. Once it delegates, it carries less than a third of the context it did, with every feature kept; rarely used features such as schedules and missions load through Pi's tool search only when needed. If your AGENTS.md, prompts or permission rules name `subagent` or load the `pi-subagents` skill, see the **Breaking** entry under Changed.
+diff --git a/docs/agents.md b/docs/agents.md
+index db6c369533cc2bdf9ac1fec2ebcfed2b8471ce97..0bb92fbf3c80d8a69299395280eee81211d22f8c 100644
+--- a/docs/agents.md
++++ b/docs/agents.md
+@@ -508,7 +508,7 @@ Field notes:
+ | `defaultProgress` | Maintain `progress.md`. |
+ | `async` | Default a single-agent launch to background (`true`) or foreground (`false`) when the call omits `async`. Explicit call values and `forceTopLevelAsync` win. |
+ | `launcher` | Name of a [`runnerLaunchers`](configuration.md#runnerlaunchers) entry that wraps this agent's background runner, such as a sandbox command. Names only; the command itself is defined in user config. See [Sandboxing background children with a launcher](#sandboxing-background-children-with-a-launcher). |
+-| `timeoutMs` | Positive integer default runtime deadline in milliseconds for single-agent launches. Foreground launches use 30 minutes when neither the call nor agent provides a timeout; an explicit call `timeoutMs` wins. |
++| `timeoutMs` | Positive integer default runtime deadline in milliseconds for single-agent launches. No runtime deadline applies when neither the call, agent, nor configuration provides one; explicit `timeoutMs` and agent defaults win. |
+ | `toolTimeoutMs` | Optional positive integer hard per-tool-call deadline in milliseconds. An explicit call value wins, then this agent default, global `toolTimeoutMs`, and `PI_SUBAGENT_TOOL_TIMEOUT_MS`. When omitted, known-fast built-in tools get a five-minute default; long-running tools get attention notices but no hard default. It does not extend the run-level deadline; `contact_supervisor`, `intercom`, and `subagent` are exempt. |
+ | `acceptance` | Default for single-agent launches: a level such as `checked`, or a YAML map such as `{ level: "none", reason: "lightweight lookup" }`. Explicit call values win; chains and parallel tasks ignore it. It counts as explicit: it can raise the `acceptanceRole` level but lower it only with `level: "none"`, and a failed gate fails the run. |
+ | `acceptanceRole` | Optional `read-only` or `writer` role for automatic acceptance inference. When omitted, automatic acceptance uses lightweight attestation; task wording and agent names do not escalate it. This does not grant or revoke tools. With `output`, a `read-only` child is told to return the artifact in its final reply for the runtime to save, instead of writing the file itself. |
+diff --git a/docs/configuration.md b/docs/configuration.md
+index cf58cd500fd0e6efe40a4723773a9eb4b3c36540..83fd36e4b7f9a73627415eeacda965c8d58efd6f 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -426,17 +426,17 @@ Forces depth-0 internal single, parallel, and chain runs into background mode an
+ { "timeoutMs": 3600000 }
+ ```
+ 
+-Global default runtime deadline, in milliseconds, for subagent runs whose call sets no `timeoutMs`. It replaces the built-in 30-minute deadline of foreground launches (single, parallel, chain, and workflow scripts), and it gives single-agent background runs, resumes, and each child of a background chain or parallel run a deadline. For single-agent launches and resumes, selected agent frontmatter `timeoutMs` still wins. Expiring this run-level deadline is terminal.
++Global default runtime deadline, in milliseconds, for foreground launches (single, parallel, chain, and workflow scripts) and plain single-agent async runs whenever no call-level `timeoutMs` applies. Without a configured or explicit deadline, these runs have no runtime deadline. For single-agent launches, selected agent frontmatter `timeoutMs` still wins. Expiring this run-level deadline is terminal.
+ 
+-With no deadline from the call, the agent or this setting, a background run in an interactive session keeps running. Every 30 minutes while it runs, the parent session gets a check-in such as `worker 1a2b3c4d has been running 30 min. Check it: subagent_status({id:"1a2b3c4d"}); steer or stop it if it's stuck.` The check-in is only a reminder: it doesn't stop the run or mark it as needing attention, and blocking waits keep waiting. It comes through the run's control notices, so `control.enabled: false`, or a `control.notifyOn` without `active_long_running`, turns it off. A session without a UI (`pi -p`, or a child session launching its own subagents) has no one to answer a check-in, so its background runs keep the 30-minute deadline. Foreground runs block the parent's tool call, so they keep theirs too.
++An interactive background run without a deadline gets a check-in every 30 minutes. The check-in is only a reminder: it does not stop the run or mark it as needing attention. It comes through control notices, so `control.enabled: false`, or a `control.notifyOn` without `active_long_running`, turns it off.
+ 
+ A run's deadline does not count time a child spends waiting for its supervisor's reply to a `contact_supervisor` decision or interview, or to an `intercom` ask; `progress_update` does not pause it, and the overall deadline of a workflow script stays wall-clock.
+ 
+-This deadline bounds the whole run. The wait for a single model response is bounded separately by Pi's `httpIdleTimeoutMs` setting (default 300000; `0` disables it), which Pi applies both as the SDK request timeout and as the undici header/body idle timeout. Detached async runners read the same setting from `~/.pi/agent/settings.json` and the project `.pi/settings.json` for their own HTTP dispatcher, so a local model that queues or prefills for longer than five minutes needs `httpIdleTimeoutMs` raised or disabled in Pi settings, plus a `timeoutMs` long enough for the run.
++This deadline bounds the whole run. The wait for a single model response is bounded separately by Pi's `httpIdleTimeoutMs` setting (default 300000; `0` disables it), which Pi applies both as the SDK request timeout and as the undici header/body idle timeout. Detached async runners read the same setting from `~/.pi/agent/settings.json` and the project `.pi/settings.json` for their own HTTP dispatcher, so a local model that queues or prefills for longer than five minutes needs `httpIdleTimeoutMs` raised or disabled in Pi settings, and any configured run deadline must also allow enough time.
+ 
+-In a non-interactive session (`pi -p`), the same value is how long Pi stays open at the end of a turn waiting for background subagent work to finish. When it is unset, Pi waits 30 minutes, then fails and exits if that work is still running.
++Use it when foreground orchestration or plain async single-agent runs need a default deadline. It does not set async composite top-level deadlines, and it does not replace async fan-out child deadlines.
+ 
+-Composite async runs (async chains, parallel tasks, and scripted workflows) stay unbounded at the top level by design. Each child is its own run and takes its agent's `timeoutMs`, else this value, else the background default above. Must be a positive integer no greater than `2147483647` (the largest delay a Node.js timer can honor, roughly 24.8 days); invalid or out-of-range values are ignored and the built-in defaults apply.
++Composite async runs (async chains, parallel tasks, and scripted workflows) stay unbounded at the top level by design. Their runner children use explicit agent or runner deadlines when configured, so this value does not cap them. Must be a positive integer no greater than `2147483647` (the largest delay a Node.js timer can honor, roughly 24.8 days); invalid or out-of-range values are ignored.
+ 
+ ## `toolTimeoutMs`
+ 
+@@ -446,7 +446,7 @@ Composite async runs (async chains, parallel tasks, and scripted workflows) stay
+ 
+ Optional hard per-tool-call deadline in milliseconds. When configured, a child that emits `tool_execution_start` but not `tool_execution_end` is terminated with `timedOut: true` and a tool-specific error. The effective value is resolved per child: explicit `subagent` call value, then agent frontmatter, then this config value, then `PI_SUBAGENT_TOOL_TIMEOUT_MS`.
+ 
+-Without a configured value, Pi still applies a five-minute hard timeout to known-fast built-in tools: `read`, `grep`, `find`, `ls`, `edit`, `write`, and `structured_output`. Long-running tools such as `bash`, custom tools, and MCP tools do not get a hard default. They get the normal open-tool attention notice after [`control.activeNoticeAfterMs`](#control) and remain bounded by the run-level deadline.
++Without a configured value, Pi still applies a five-minute hard timeout to known-fast built-in tools: `read`, `grep`, `find`, `ls`, `edit`, `write`, and `structured_output`. Long-running tools such as `bash`, custom tools, and MCP tools do not get a hard default. They get the normal open-tool attention notice after [`control.activeNoticeAfterMs`](#control) and remain bounded by any configured run-level deadline.
+ 
+ The tool timer tracks each active `toolCallId` separately and never extends the run-level deadline: when the remaining run budget is shorter, the ordinary run-level timeout wins. `contact_supervisor`, `intercom`, and `subagent` are exempt because their legitimate purpose can be to wait for a human, supervisor, or background run. Use hard tool timeouts only for wedge protection; an elapsed timeout is not a mutation-safe boundary. Configured values must be positive integers no greater than `2147483647`; invalid or out-of-range values are rejected with a visible error rather than silently ignored.
+ 
+@@ -580,7 +580,7 @@ When `storeRoot` is omitted, schedules remain at `<cwd>/.pi/subagents/schedules`
+ { "defaultSessionDir": "~/.pi/agent/sessions/subagent/" }
+ ```
+ 
+-Session directory precedence is: `params.sessionDir`, then `config.defaultSessionDir`, then a directory derived from the parent session. Sessions are always enabled. A forked child (`context: "fork"`) follows the same precedence: when `params.sessionDir` or `defaultSessionDir` is set, its copy of the parent session goes to `<dir>/<run id>/forks/<run id>/`, inside the run's own folder; otherwise it goes to `<parent session file without .jsonl>/forks/<run id>/`. A nested fork launched with a `sessionDir` outside `defaultSessionDir` and the parent session's folder can't be resumed, the same as a fresh nested child launched that way.
++Session directory precedence is: `params.sessionDir`, then `config.defaultSessionDir`, then a directory derived from the parent session. Sessions are always enabled. A forked child (`context: "fork"`) follows the same precedence: when `params.sessionDir` or `defaultSessionDir` is set, its copy of the parent session goes to `<dir>/<run id>/run-<index>/`, inside the run's own folder; otherwise it goes to `<parent session file without .jsonl>/forks/<run id>/`. A nested fork launched with a `sessionDir` outside `defaultSessionDir` and the parent session's folder can't be resumed, the same as a fresh nested child launched that way.
+ 
+ ## `singleRunOutputBaseDir`
+ 
+@@ -753,7 +753,7 @@ Controls where subagent artifact files (inputs, outputs, transcripts, metadata)
+ 
+ This preference also controls the default workflow artifact directory used by scripted chaining. `"project"` uses `<cwd>/.pi/subagents/chain-runs/`; the directory keeps its legacy name for compatibility. The default `"session"` and `"temp"` use the user-scoped temp workflow artifact directory.
+ 
+-The `"session"` option uses the same directory that `cleanupAllArtifactDirs` already scans for age-based cleanup, so artifacts are still cleaned up automatically: files older than `artifactConfig.cleanupDays` (default 7, `0` turns cleanup off) are removed, including those in nested folders such as workflow `outputs/`. `handoffs/` and `worktree-diffs/` are kept, because they record worktrees that can be kept longer than that. Temporary workflow artifact directories are cleaned up separately after 24 hours. The same setting covers forked children: each one writes a copy of the parent's session file to the fork folder named under [`defaultSessionDir`](#defaultsessiondir), and once a day at extension load a copy is deleted when nothing has written to it for `cleanupDays` and its async run is not queued or running; the forked child's own artifacts, which live in that folder, go with it. Copies under a per-launch `sessionDir` are not deleted. Resuming a child after its copy is deleted fails with an error that says so.
++The `"session"` option uses the same directory that `cleanupAllArtifactDirs` already scans for age-based cleanup, so artifacts are still cleaned up automatically: files older than `artifactConfig.cleanupDays` (default 7, `0` turns cleanup off) are removed, including those in nested folders such as workflow `outputs/`. `handoffs/` and `worktree-diffs/` are kept, because they record worktrees that can be kept longer than that. Temporary workflow artifact directories are cleaned up separately after 24 hours. Once a day at extension load, this setting also removes idle, non-running fork copies in scanned parent-derived `forks/<run id>` directories and legacy default-directory `forks` layouts; the forked child's own artifacts in that folder go with it. Current copies under a configured `defaultSessionDir` or per-launch `sessionDir` use `run-<index>` and are not covered by this fork-copy sweep. Resuming a child after its copy is deleted fails.
+ 
+ When a project-scoped launch runs from an npm package directory, pi-subagents warns if package settings can include `.pi/subagents/` in the published package. Add `.pi/subagents/` to `.npmignore` (or `.gitignore` when no `.npmignore` exists), use a `files` allowlist that does not include `.pi/subagents/`, or select `"session"` or `"temp"`.
+ 
+diff --git a/docs/observability.md b/docs/observability.md
+index 824f6d0d98bbc99bb823b5c9d708d9fa64b797d7..14454666d917b4b509c99bedec0be0face6c352b 100644
+--- a/docs/observability.md
++++ b/docs/observability.md
+@@ -4,7 +4,7 @@ Where running subagents show up, how to inspect them, and the files and events t
+ 
+ ## Foreground runs
+ 
+-Foreground runs stream progress in the conversation while they run. They default to a generous 30-minute wall-clock timeout when neither the call nor the selected agent provides a timeout; a global [`timeoutMs`](configuration.md#timeoutms) config replaces that default, and a call's `timeoutMs` or the agent's default wins.
++Foreground runs stream progress in the conversation while they run. They have no default wall-clock deadline unless configured; explicit `timeoutMs` and agent defaults take precedence over the global [`timeoutMs`](configuration.md#timeoutms) setting.
+ 
+ A foreground child is a pi session created inside the parent Pi process, not a second `pi` process. A run timeout, tool timeout, interrupt, or stop aborts the child session and disposes it. Detach keeps the session running inside the parent and publishes the same receipt and completion notification as before.
+ 
+diff --git a/docs/tool-reference.md b/docs/tool-reference.md
+index 2f6ed72bd6aa98a3a9f300e2305c2b36e050fbc9..c3eed631d898f9bb60653bda4333f751ba0d5e11 100644
+--- a/docs/tool-reference.md
++++ b/docs/tool-reference.md
+@@ -52,7 +52,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: {
+ | `worktree` | boolean | `false` | Own git worktree from a clean checkout; one writer per folder. `options.baseRef` picks the commit it starts from. |
+ | `output` | string or `false` | agent default | Report file; `false`: none. See [Output mode details](#output-mode-details). |
+ | `label` | string, 1–80 characters | task excerpt | 2–4 words naming the child. Names its session and status row, and is sent as `description` in `subagent:async-started`. |
+-| `timeoutMs` | integer ≥ 1 | config `timeoutMs`, else 30 min in the foreground; in the background none in an interactive session, 30 min without a UI | Run deadline in milliseconds. Time a child spends waiting for a supervisor reply (`contact_supervisor`, an `intercom` ask) does not count. An interactive background run with no deadline gets a check-in every 30 minutes instead; see [`timeoutMs`](configuration.md#timeoutms). Running out of time ends the run. |
++| `timeoutMs` | integer ≥ 1 | config `timeoutMs`, else none | Run deadline in milliseconds. Time a child spends waiting for a supervisor reply (`contact_supervisor`, an `intercom` ask) does not count. An interactive background run with no deadline gets a check-in every 30 minutes; see [`timeoutMs`](configuration.md#timeoutms). Running out of time ends the run. |
+ | `async` | boolean | background | Omit: runs in the background. `false`: waits for the result here (not from codemode scripts). A local foreground child runs inside the parent Pi process and never loads the parent's ambient extensions, but it does inherit the providers those extensions registered. Agents that need MCP tools (`mcpDirectTools`, or MCP tools from an adapter such as pi-mcp-adapter) must run in the background, where the runner process loads them. |
+ | `options` | object | - | Rare launch fields: the table below. An unknown key is refused. |
+ 
+diff --git a/docs/workflows.md b/docs/workflows.md
+index 4e5dba63495cb4b1200bcc59237ff2650fcf70ae..d5491b5f1632c0f0827d9eef8d7c817c80a205b3 100644
+--- a/docs/workflows.md
++++ b/docs/workflows.md
+@@ -475,7 +475,7 @@ known, or for explicit emergency hotfix lanes.
+ /prompt-workflow review-release-candidate v0.51.0
+ ```
+ 
+-For watched same-repo workflows, pass `async:false` only when the parent must block until completion. That blocking mode also shows the live in-chat workflow card. `chatProgress` can force `off` or `live-card` when the automatic policy is not what you want. Blocking workflows default to a 30-minute timeout; async workflows have no default timeout. See the [tool reference](tool-reference.md) for the full parameter list.
++For watched same-repo workflows, pass `async:false` only when the parent must block until completion. That blocking mode also shows the live in-chat workflow card. `chatProgress` can force `off` or `live-card` when the automatic policy is not what you want. Blocking and async workflows have no implicit runtime deadline; explicitly configured deadlines still apply. See the [tool reference](tool-reference.md) for the full parameter list.
+ 
+ Synchronous workflows publish trace and `emit(...)` updates through the tool update callback regardless of `chatProgress`, including RPC/headless and cross-repository runs. These updates include `details.workflow` and `details.workflowChildren`; `chatProgress: "off"` disables the live card, not transport progress. Once a child launches, its running row carries its `agent` and `runId`; for a child running in the background, that `runId` is the id of its run node in the `subagent-async` snapshot. Rows also carry the child's `sessionFile` once its launch resolves one, so a host can follow the child's transcript while it runs; the file may appear only once the child writes its first entry. Running foreground child rows additionally expose bounded `activity` (current tool, timing, and counters), plus resolved model/thinking when available, keyed by `childId`. Activity-only updates coalesce over 100 ms; lifecycle updates remain immediate. Activity clears when children settle, and is not persisted for async workflows. Tool names are limited to 256 UTF-8 bytes and each activity object is below 2 KiB (including JSON escaping); arguments and transcripts are not forwarded.
+ 
+diff --git a/install.mjs b/install.mjs
+index a34a29d2ed846418d68b9f106a0115045943bf55..fbb2c58430a999212bf38e6c3391a26d216a015e 100755
+--- a/install.mjs
++++ b/install.mjs
+@@ -14,7 +14,7 @@ import * as path from "node:path";
+ import * as os from "node:os";
+ 
+ const EXTENSION_DIR = path.join(os.homedir(), ".pi", "agent", "extensions", "subagent");
+-const REPO_URL = "https://github.com/nicobailon/pi-subagents.git";
++const REPO_URL = "https://github.com/vicary/pi-subagents.git";
+ 
+ const args = process.argv.slice(2);
+ const isRemove = args.includes("--remove") || args.includes("-r");
+diff --git a/src/extension/config.ts b/src/extension/config.ts
+index 8b9abb4c02ea79265ad1c9a05f827261e07d3990..090ca48987d8ce0c57504d26e8a14c2fd952fada 100644
+--- a/src/extension/config.ts
++++ b/src/extension/config.ts
+@@ -258,7 +258,14 @@ function validateConfig(config: Record<string, unknown>): void {
+ 	validateRunnerLaunchersConfig(config.runnerLaunchers);
+ }
+ 
+-// An invalid value counts as unset; above Node's timer ceiling a timer fires almost at once.
++/**
++ * Resolve the optional global default runtime deadline from extension config
++ * (`config.timeoutMs`). Returns undefined for unset or invalid values so callers
++ * use no configured deadline. "Invalid" covers non-positive-integer values and
++ * values above the Node.js timer ceiling; an invalid value counts as unset, and
++ * above that ceiling a timer fires almost at once, expiring the run instead of
++ * running long.
++ */
+ export function resolveConfigDefaultTimeoutMs(raw: unknown): number | undefined {
+ 	if (typeof raw !== "number" || !Number.isInteger(raw) || raw <= 0 || raw > 2_147_483_647) return undefined;
+ 	return raw;
+diff --git a/src/extension/core-tools.ts b/src/extension/core-tools.ts
+index b0be69a46f9c3df127d90ef75ebc2ebe8968bf57..60a398912d1b6709e5c7a0c87245bca60fac2c56 100644
+--- a/src/extension/core-tools.ts
++++ b/src/extension/core-tools.ts
+@@ -281,7 +281,7 @@ export function coreFronts(options: CoreToolOptions = {}): Front[] {
+ 
+ function forkNote(fork: { sessionBytes: number; folder: string; freeBytes?: number }): string {
+ 	const free = fork.freeBytes === undefined ? "" : `; ${formatByteSize(fork.freeBytes)} free on that disk`;
+-	return `Fork: the child got a copy of this session (${formatByteSize(fork.sessionBytes)}) under ${fork.folder}${free}. Once a forked child is accepted or dropped and won't be resumed, delete its <run id> folder there; never one whose run is still active.`;
++	return `Fork: the child got a copy of this session (${formatByteSize(fork.sessionBytes)}) under ${fork.folder}${free}. Keep copies needed for active runs or later resumption.`;
+ }
+ 
+ /** What the session knows about a launch that its reply should say. */
+diff --git a/src/extension/schemas.ts b/src/extension/schemas.ts
+index 292e70387bc549f92c15e3f2f717ec3a6c6a5524..8b70fbd287d866e4540a1cbc0e00ad2be9204506 100644
+--- a/src/extension/schemas.ts
++++ b/src/extension/schemas.ts
+@@ -213,7 +213,7 @@ const SubagentParamProperties = {
+ 		description: "fresh/fork overrides every child; profile requires agent's declared defaultContext, ignoring config. Omitted: defaultSubagentContext wins over each agent defaultContext; implicit fork needs persisted parent + leaf, else fresh. forkContext may prune forks before spawn.",
+ 	})),
+ 	async: Type.Optional(Type.Boolean({ description: "Background; default asyncByDefault. false only to block parent." })),
+-	timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
++	timeoutMs: Type.Optional(Type.Integer({ minimum: 1, description: "Foreground and single async runs use config timeoutMs when set; otherwise no runtime deadline. Async composites have no default parent deadline." })),
+ 	maxRuntimeMs: Type.Optional(Type.Integer({ minimum: 1, description: "Alias timeoutMs (same defaults)." })),
+ 	checkpointBeforeDeadlineMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 2_147_483_647, description: "Async single-agent runs only: the runner requests that the child checkpoint and stop this many ms before the run deadline (best-effort; the deadline kill still applies)." })),
+ 	toolTimeoutMs: Type.Optional(Type.Integer({ minimum: 1, description: "Per-tool deadline (ms); fast builtins default 5m." })),
+diff --git a/src/runs/background/async-execution.ts b/src/runs/background/async-execution.ts
+index 6460149211cb4d2df45fe73b95e78d13bb5a7a14..b40e6028bdeaa7afc835c0a62143a8dc90aab586 100644
+--- a/src/runs/background/async-execution.ts
++++ b/src/runs/background/async-execution.ts
+@@ -209,7 +209,6 @@ function parentExtensionProviderForChild(ctx: AsyncExecutionContext, disableAmbi
+ 	return provider && ctx.parentProviderRegistry.getRegisteredProviderIds().includes(provider) ? provider : undefined;
+ }
+ 
+-export const DEFAULT_ASYNC_TIMEOUT_MS = 30 * 60 * 1000;
+ 
+ interface AsyncChainParams extends SubagentWorktreeSetupSettings {
+ 	chain: ChainStep[];
+@@ -1447,7 +1446,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
+ 			outputMode: behavior.outputMode,
+ 			sessionFile,
+ 			maxSubagentDepth: resolveChildMaxSubagentDepth(maxSubagentDepth, a.maxSubagentDepth),
+-			timeoutMs: a.defaultTimeoutMs ?? params.configTimeoutMs ?? (ctx.interactive === true ? undefined : DEFAULT_ASYNC_TIMEOUT_MS),
++			timeoutMs: a.defaultTimeoutMs,
+ 			toolTimeoutMs: resolvedToolTimeout.toolTimeoutMs,
+ 			effectiveAcceptance: resolveEffectiveAcceptance({
+ 				explicit: s.acceptance,
+diff --git a/src/runs/background/auto-drain.ts b/src/runs/background/auto-drain.ts
+index 721f9171348c9a965740a84fb54f6ad505c9a618..d33f1a8c2c92aea67d834d9a7aada0a1ebc2850e 100644
+--- a/src/runs/background/auto-drain.ts
++++ b/src/runs/background/auto-drain.ts
+@@ -4,7 +4,7 @@ import { listAsyncRuns } from "./async-status.ts";
+ import type { ReadonlyDrainObservation } from "../shared/readonly-drain-observation.ts";
+ import { backgroundWorkForSession, waitForSubagents, waitRunScopes, type SubagentWaitDeps, type SubagentWaitParams, type WaitEventBus } from "./subagent-wait.ts";
+ 
+-export const DEFAULT_AUTO_DRAIN_TIMEOUT_MS = 30 * 60 * 1000;
++const AUTO_DRAIN_WAIT_WINDOW_MS = 30 * 60 * 1000;
+ 
+ export interface AutoDrainDeps extends Pick<SubagentWaitDeps, "asyncDirRoot" | "resultsDir" | "nestedRootRunId"> {
+ 	state: SubagentState;
+@@ -45,9 +45,9 @@ export async function drainOutstandingWork(deps: AutoDrainDeps, observation?: Re
+ 	try {
+ 		if (!sessionId) throw new Error("Cannot auto-drain background work without an active session identity.");
+ 		const now = deps.now ?? Date.now;
+-		const timeoutMs = deps.timeoutMs ?? DEFAULT_AUTO_DRAIN_TIMEOUT_MS;
+-		if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error("Auto-drain timeoutMs must be a positive finite number.");
+-		const deadlineAt = now() + timeoutMs;
++		const timeoutMs = deps.timeoutMs;
++		if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) throw new Error("Auto-drain timeoutMs must be a positive finite number.");
++		const deadlineAt = timeoutMs === undefined ? undefined : now() + timeoutMs;
+ 		const hasWork = deps.hasWork ?? ((id: string, time: number) => hasOutstandingWork(deps, id, time, observation));
+ 		const wait = deps.wait ?? waitForSubagents;
+ 
+@@ -57,7 +57,7 @@ export async function drainOutstandingWork(deps: AutoDrainDeps, observation?: Re
+ 			const work = hasWork(sessionId, now());
+ 			observation?.predicate(work);
+ 			if (!work) break;
+-			const remainingMs = deadlineAt - now();
++			const remainingMs = deadlineAt === undefined ? AUTO_DRAIN_WAIT_WINDOW_MS : deadlineAt - now();
+ 			if (remainingMs <= 0) {
+ 				throw new Error(`Auto-drain timed out after ${timeoutMs}ms with background work still active in session '${sessionId}'.`);
+ 			}
+diff --git a/src/runs/foreground/subagent-executor.ts b/src/runs/foreground/subagent-executor.ts
+index 3918148bf60cc494aeaee2c6eb25d8606fce1d50..b3dd780f9a35dbf5bf2e6f7598d7fd1dfbf579e7 100644
+--- a/src/runs/foreground/subagent-executor.ts
++++ b/src/runs/foreground/subagent-executor.ts
+@@ -51,7 +51,7 @@ import {
+ 	type SequentialStep,
+ } from "../../shared/settings.ts";
+ import { normalizeSkillInput } from "../../agents/skills.ts";
+-import { buildAsyncRunnerSteps, DEFAULT_ASYNC_TIMEOUT_MS, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerPreflight, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
++import { buildAsyncRunnerSteps, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerPreflight, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
+ import { updateActiveRunIndex } from "../background/active-run-index.ts";
+ import { steeringReceipt } from "../background/steering.ts";
+ import type { WaitExecute } from "../background/wait-tool.ts";
+@@ -3291,8 +3291,6 @@ function validateLaunchOutputSchemaOverrides(params: SubagentParamsLike): string
+ 	return undefined;
+ }
+ 
+-export const DEFAULT_FOREGROUND_TIMEOUT_MS = 30 * 60 * 1000;
+-
+ /**
+  * Maximum delay a Node.js timer accepts. Values above the 32-bit signed integer
+  * ceiling overflow `setTimeout`, which silently clamps the delay to ~1ms and
+@@ -3331,19 +3329,18 @@ export function resolveForegroundTimeout(params: SubagentParamsLike, defaultTime
+ 
+ /**
+  * Resolve the effective launch timeout for a single-agent run, applying the
+- * async/foreground default when neither the caller nor the agent set one.
++ * configured default when neither the caller nor the agent set one.
+  *
+  * A global config default (`config.timeoutMs`, passed as `configDefaultTimeoutMs`)
+- * replaces the built-in 30-minute backstop wherever a concrete default is applied.
++ * applies where a concrete default is configured.
++ * The async default is deliberately applied only to plain single-agent launches.
+  * Composite launches keep their top-level execution unbounded when no timeout is
+  * set — even with a config default — while their runner children resolve separate
+  * deadlines. Exported so the executor wiring is directly testable.
+  */
+-export function resolveSingleAgentLaunchTimeout(params: SubagentParamsLike, async: boolean, configDefaultTimeoutMs?: number, interactive = false): { timeoutMs?: number; error?: string } {
++export function resolveSingleAgentLaunchTimeout(params: SubagentParamsLike, async: boolean, configDefaultTimeoutMs?: number, _interactive = false): { timeoutMs?: number; error?: string } {
+ 	const isComposite = (params.chain?.length ?? 0) > 0 || (params.tasks?.length ?? 0) > 0 || params.workflowScript !== undefined;
+-	const foregroundDefault = configDefaultTimeoutMs ?? DEFAULT_FOREGROUND_TIMEOUT_MS;
+-	const asyncSingleDefault = configDefaultTimeoutMs ?? (interactive ? undefined : DEFAULT_ASYNC_TIMEOUT_MS);
+-	const defaultTimeoutMs = !async ? foregroundDefault : isComposite ? undefined : asyncSingleDefault;
++	const defaultTimeoutMs = !async || !isComposite ? configDefaultTimeoutMs : undefined;
+ 	return resolveForegroundTimeout(params, defaultTimeoutMs);
+ }
+ 
+@@ -5921,7 +5918,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+ 				const overflowError = timerDelayOverflowError(name, value);
+ 				if (overflowError) return buildRequestedModeError(requestParams, overflowError);
+ 			}
+-			const timeout = requestParams.timeoutMs ?? requestParams.maxRuntimeMs ?? (requestParams.async === false ? resolveConfigDefaultTimeoutMs(deps.config.timeoutMs) ?? DEFAULT_FOREGROUND_TIMEOUT_MS : undefined);
++			const timeout = requestParams.timeoutMs ?? requestParams.maxRuntimeMs ?? (requestParams.async === false ? resolveConfigDefaultTimeoutMs(deps.config.timeoutMs) : undefined);
+ 			const workflowUsageBudget = validateUsageBudgetConfig(requestParams.usageBudget ?? deps.config.usageBudget, requestParams.usageBudget ? "usageBudget" : "config.usageBudget");
+ 			if (workflowUsageBudget.error) return buildRequestedModeError(requestParams, workflowUsageBudget.error);
+ 			const workflowCwd = resolveRequestedCwd(parentCwd, requestParams.cwd);
+@@ -8156,6 +8153,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+ 		// blocks are stripped from the inherited transcript by the resolver (they are bound
+ 		// to the parent session), which is not a reason to disable the child's own reasoning.
+ 		let sessionRunId: string | undefined;
++		let sessionDirForIndex: (index?: number) => string;
+ 		let forkSessionsDir: string | undefined;
+ 		try {
+ 			assertLaunchableAgentsAllowedBeforeFork();
+@@ -8171,7 +8169,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+ 						if (!sessionRunId) throw new Error("A fork session was requested before the launch's run id was assigned.");
+ 						return sessionRunId;
+ 					},
+-					forksDir: () => forkSessionsDir,
++					...(effectiveParams.sessionDir || deps.config.defaultSessionDir
++						? { sessionDirForIndex: (index?: number) => sessionDirForIndex(index) }
++						: {}),
+ 				},
+ 			);
+ 			prepareForkSessionForIndex = forkContextResolver.prepareSessionForIndex;
+@@ -8306,7 +8306,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+ 		}
+ 		// With a configured session directory, fork copies go inside this run's own root, which the
+ 		// fleet, the inspector and fork cleanup already read; otherwise they stay next to the parent session.
+-		if (effectiveParams.sessionDir || deps.config.defaultSessionDir) forkSessionsDir = path.join(sessionRoot, "forks");
++		if (effectiveParams.sessionDir || deps.config.defaultSessionDir) forkSessionsDir = sessionRoot;
+ 		try {
+ 			fs.mkdirSync(sessionRoot, { recursive: true });
+ 		} catch (error) {
+@@ -8318,7 +8318,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+ 				contextPolicy.contextSummary,
+ 			);
+ 		}
+-		const sessionDirForIndex = (idx?: number) =>
++		sessionDirForIndex = (idx?: number) =>
+ 			path.join(sessionRoot, `run-${idx ?? 0}`);
+ 		const forkSessionFileForTask: ForkSessionFileForTask = (agentName, idx = 0) => {
+ 			if (!shouldForkAgent(contextPolicy, agentName)) return undefined;
+diff --git a/src/shared/artifacts.ts b/src/shared/artifacts.ts
+index a0464b76564cefbafbd8fd6927c8f2053d5ab7ed..021701ff3626df777e993b6ecb362c8a9231fc60 100644
+--- a/src/shared/artifacts.ts
++++ b/src/shared/artifacts.ts
+@@ -264,7 +264,7 @@ function removeOldEntry(entryPath: string, cutoff: number): void {
+ 	}
+ }
+ 
+-/** `defaultSessionDir` is the configured, resolved one: launches under it keep fork copies in `<dir>/<run id>/forks/<run id>/`. */
++/** Scans parent-derived and legacy `forks` directories; configured `run-<index>` copies are not swept. */
+ export function cleanupAllArtifactDirs(maxAgeDays: number, defaultSessionDir?: string): void {
+ 	if (maxAgeDays <= 0) return;
+ 
+diff --git a/src/shared/fork-context.ts b/src/shared/fork-context.ts
+index 749fce5a5b56eb57be1bd452ed43ade0e5041a29..85748cfe0af06d61ea9efe249e75523308c74b18 100644
+--- a/src/shared/fork-context.ts
++++ b/src/shared/fork-context.ts
+@@ -54,6 +54,8 @@ interface ForkContextResolverOptions {
+ 	runDirName: () => string;
+ 	/** Directory that holds the per-run fork directories, read when the first fork is created. Defaults to a `forks` directory derived from the parent session file. */
+ 	forksDir?: () => string | undefined;
++	/** Optional per-child directory override. */
++	sessionDirForIndex?: (index?: number) => string;
+ }
+ 
+ interface ForkContextResolver {
+@@ -202,18 +204,11 @@ export function createForkContextResolver(
+ 	const openSession = options.openSession
+ 		?? sessionManager.openSession
+ 		?? ((file: string, dir?: string) => SessionManager.open(file, dir));
+-	// Fork files must not land in the parent's top-level session directory.
++	// The default keeps fork files out of the parent's top-level session directory.
+ 	// Pi's recent-session discovery (`pi -c` → findMostRecentSession) is
+ 	// non-recursive and picks the largest-mtime *.jsonl in that directory, so
+-	// a still-running forked subagent — which keeps appending after the parent
+-	// went idle — would hijack the next `pi -c` away from the conversation the
+-	// user actually left. Nesting fork sessions in a per-parent directory keeps
+-	// them invisible to that discovery; the `parentSession` header still
+-	// records the tree relationship. The directory mirrors
+-	// getSubagentSessionRoot() plus a "forks" level so fork files never sit
+-	// loose next to run-N/ result directories. Derived from the file path
+-	// rather than getSessionDir() so it also works when the manager cannot
+-	// report its directory.
++	// a still-running forked subagent must not become that session. A configured
++	// isolated root is used when supplied; otherwise derive one from the parent.
+ 	const derivedForksDir = path.join(
+ 		path.dirname(parentSessionFile),
+ 		path.basename(parentSessionFile, ".jsonl"),
+@@ -231,7 +226,7 @@ export function createForkContextResolver(
+ 				throw new Error(`Parent session file does not exist: ${parentSessionFile}. Pi has not persisted enough history to fork yet.`);
+ 			}
+ 			// Nested resume accepts a session file only under a directory named by the run's id.
+-			const sessionDir = path.join(options.forksDir?.() ?? derivedForksDir, options.runDirName());
++			const sessionDir = options.sessionDirForIndex?.(index) ?? path.join(options.forksDir?.() ?? derivedForksDir, options.runDirName());
+ 			const sourceManager = openSession(parentSessionFile, sessionDir);
+ 			const sessionFile = sourceManager.createBranchedSession(leafId);
+ 			if (!sessionFile) {
+diff --git a/src/shared/types.ts b/src/shared/types.ts
+index 7e8a2bb54f10b0d91f3d734968c7217d77db53c2..e1cd8d1df0296e597df36ba318eefd08db450b23 100644
+--- a/src/shared/types.ts
++++ b/src/shared/types.ts
+@@ -2845,10 +2845,11 @@ export interface ExtensionConfig {
+ 	/** Global cap on simultaneously-running subagent tasks within a single run. Defaults to 20. */
+ 	globalConcurrencyLimit?: number;
+ 	/**
+-	 * Global default runtime deadline in milliseconds, used when neither the call
+-	 * (`timeoutMs`/`maxRuntimeMs`) nor the selected agent provides a timeout. It applies
+-	 * to foreground launches, background single-agent runs and resumes, and each child of
+-	 * an async composite; the composite itself stays unbounded at the top level.
++	 * Global default runtime deadline in milliseconds for foreground launches and
++	 * plain single-agent async runs when neither the call (`timeoutMs`/`maxRuntimeMs`)
++	 * nor the selected agent provides a timeout. Without a configured deadline,
++	 * these launches are unbounded. Explicit call values and agent frontmatter
++	 * defaults still win. Composite async runs stay unbounded at the top level.
+ 	 * Must be a positive integer; invalid values are ignored.
+ 	 */
+ 	timeoutMs?: number;
+diff --git a/test/integration/async-execution.part-1.test.ts b/test/integration/async-execution.part-1.test.ts
+index 4d7b2080e7855997cf3984e6dd5e23c6c89167a3..9b364b65a0bbefa617fb33a8eca715d015a3f83d 100644
+--- a/test/integration/async-execution.part-1.test.ts
++++ b/test/integration/async-execution.part-1.test.ts
+@@ -1244,14 +1244,14 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
+ 	it("keeps a background forked child's session under defaultSessionDir", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
+ 		const sessionsDir = path.join(tempDir, "child-sessions");
+ 		const { id, status } = await launchForkWithSessionDir("parent-fork-default-dir", { defaultSessionDir: sessionsDir });
+-		assert.equal(status.steps?.[0]?.sessionFile, path.join(sessionsDir, id, "forks", id, "forked.jsonl"));
++		assert.equal(status.steps?.[0]?.sessionFile, path.join(sessionsDir, id, "run-0", "forked.jsonl"));
+ 	});
+ 
+ 	it("keeps a forked child's session launched with sessionDir where the fleet and inspector read the run's transcripts", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
+ 		const sessionsDir = path.join(tempDir, "explicit-sessions");
+ 		const { id, status, sessionRoot } = await launchForkWithSessionDir("parent-fork-explicit-dir", {}, { sessionDir: sessionsDir });
+ 		const sessionFile = status.steps?.[0]?.sessionFile;
+-		assert.equal(sessionFile, path.join(sessionsDir, id, "forks", id, "forked.jsonl"));
++		assert.equal(sessionFile, path.join(sessionsDir, id, "run-0", "forked.jsonl"));
+ 		assert.deepEqual(readSessionMessagesTail(sessionFile!, 5, [sessionRoot!]).warnings, []);
+ 	});
+ 
+diff --git a/test/integration/async-execution.part-4.test.ts b/test/integration/async-execution.part-4.test.ts
+index bbadc51d3ca0a664bc7a916cd7eb198cf42a7c06..4a01bf050edf434ac5163cb44f4b30f6cbd56bec 100644
+--- a/test/integration/async-execution.part-4.test.ts
++++ b/test/integration/async-execution.part-4.test.ts
+@@ -1371,7 +1371,7 @@ setTimeout(() => process.exit(90), 15000).unref();
+ 		}
+ 	});
+ 
+-	it("keeps an appended step's config deadline, so it gets no check-ins", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
++	it("checks in on an appended step without an agent deadline despite the global config", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+ 		mockPi.onCall({ delay: 2_000, output: "first done" });
+ 		mockPi.onCall({ delay: 2_500, output: "appended done" });
+ 		const id = `async-check-in-append-${Date.now().toString(36)}`;
+@@ -1391,7 +1391,7 @@ setTimeout(() => process.exit(90), 15000).unref();
+ 		assert.equal(result.success, true, result.error);
+ 		const rows = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+ 		assert.equal(rows.filter((row) => row.type === "subagent.chain.append.accepted").length, 1);
+-		assert.deepEqual(rows.filter((row) => row.type === "subagent.control" && row.event?.reason === "check_in" && row.event.index === 1), []);
++		assert.ok(rows.some((row) => row.type === "subagent.control" && row.event?.reason === "check_in" && row.event.index === 1));
+ 	});
+ 
+ 	it("reads each step's own deadline for check-ins after a dynamic fan-out group", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+diff --git a/test/integration/intercom-result-delivery.test.ts b/test/integration/intercom-result-delivery.test.ts
+index bf85cc1d48e45b92a41c6dac4752b0a7f40ec232..1680d454a74bc0e6470ea0b29d17edb31e830244 100644
+--- a/test/integration/intercom-result-delivery.test.ts
++++ b/test/integration/intercom-result-delivery.test.ts
+@@ -623,7 +623,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not
+ 			}
+ 			const status = JSON.parse(fs.readFileSync(path.join(continuationAsyncDir, "status.json"), "utf-8")) as { timeoutMs?: number; steps?: Array<{ externalJob?: Record<string, unknown> }> };
+ 			assert.equal(followUps, 1);
+-			assert.equal(status.timeoutMs, 1_800_000, "a follow-up from a session without a UI keeps the 30-minute default");
++			assert.equal(status.timeoutMs, undefined, "a follow-up without an explicit deadline remains unbounded");
+ 			assert.equal(status.steps?.[0]?.externalJob?.operation, "follow-up");
+ 			assert.equal(status.steps?.[0]?.externalJob?.parentProviderJobId, "job-parent");
+ 			assert.equal(status.steps?.[0]?.externalJob?.requestDigest, requestDigest);
+@@ -1318,7 +1318,8 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not
+ 			revivedId = result.details?.asyncId;
+ 			assert.ok(revivedId);
+ 			const resultPath = path.join(RESULTS_DIR, `${revivedId}.json`);
+-			await waitForFile(resultPath);
++			// This observes runner startup, native Git worktree setup and patch capture too.
++			await waitForFile(resultPath, process.platform === "win32" ? 30_000 : 10_000);
+ 			const status = await waitForStatus(path.join(ASYNC_DIR, revivedId, "status.json"), (candidate) => candidate.state === "complete");
+ 			assert.equal(fs.existsSync(path.join(tempDir, "feature.txt")), false);
+ 			assert.equal(status.parallelHandoff?.changedPatches, 1);
+diff --git a/test/integration/single-execution.part-2.test.ts b/test/integration/single-execution.part-2.test.ts
+index 77fa0f833c918130a9b71fc7074aba7d089f1be1..b97b8ee5b45c6f46603d44b0cb2fdf88ffa48269 100644
+--- a/test/integration/single-execution.part-2.test.ts
++++ b/test/integration/single-execution.part-2.test.ts
+@@ -9,6 +9,7 @@ import {
+ 	type RuntimeAcknowledgedExtensions, type RunSyncResult, type ExecutorToolResult,
+ } from "../support/single-execution-fixture.ts";
+ import assert from "node:assert/strict";
++import { SessionManager } from "@earendil-works/pi-coding-agent";
+ import * as fs from "node:fs";
+ import * as path from "node:path";
+ import { execFileSync } from "node:child_process";
+@@ -1789,6 +1790,81 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+ 		}
+ 	});
+ 
++	it("retains and resumes a terminal nested fork under the configured session root", async () => {
++		const route = createNestedRoute("nested-fork-root");
++		const parentDir = path.join(tempDir, "nested-parent-sessions");
++		const defaultSessionDir = path.join(tempDir, "nested-configured-sessions");
++		const nestedRunId = "nested-fork-canonical-id";
++		const parent = SessionManager.create(tempDir, parentDir);
++		parent.appendMessage({ role: "user", content: "parent prompt" });
++		parent.appendMessage({ role: "assistant", content: "parent response" });
++		const parentSessionFile = parent.getSessionFile();
++		assert.ok(parentSessionFile);
++		const parentBytes = fs.readFileSync(parentSessionFile);
++		const childRuntime: ChildRuntimeConfig = {
++			fanoutChild: true,
++			depth: 1,
++			maxDepth: 3,
++			waitTool: { enabled: true },
++			fast: false,
++			nestedRoute: route,
++			nestedParent: { parentRunId: route.rootRunId, parentChildIndex: 0, depth: 1, path: [] },
++		};
++		const executor = makeExecutor([makeAgent("echo")], { defaultSessionDir }, false, undefined, false, new Map(), undefined, undefined, createEventBus(), undefined, childRuntime);
++		const ctx = { ...makeMinimalCtx(tempDir), sessionManager: parent };
++		const terminalRecords = () => fs.readdirSync(route.eventSink)
++			.sort()
++			.flatMap((name) => parseNestedEventRecords(fs.readFileSync(path.join(route.eventSink, name), "utf-8"), route));
++		try {
++			mockPi.onCall({ output: "nested terminal output" });
++			const launched = await executor.execute(
++				"nested-fork-terminal",
++				{ agent: "echo", task: "Complete nested fork", async: true, context: "fork", workflowChildAsyncId: nestedRunId, acceptance: false },
++				new AbortController().signal,
++				undefined,
++				ctx,
++			);
++			assert.equal(launched.isError, undefined, launched.content[0]?.text);
++			assert.equal(launched.details.asyncId, nestedRunId);
++			let records = terminalRecords();
++			for (let attempt = 0; attempt < 250 && !records.some((record) => record.type === "subagent.nested.completed" && record.child.id === nestedRunId); attempt++) {
++				await new Promise((resolve) => setTimeout(resolve, 20));
++				records = terminalRecords();
++			}
++			const terminal = records.find((record) => record.type === "subagent.nested.completed" && record.child.id === nestedRunId);
++			assert.ok(terminal);
++			const forkedSessionFile = terminal.child.sessionFile;
++			assert.ok(forkedSessionFile);
++			assert.equal(path.dirname(forkedSessionFile), path.join(defaultSessionDir, nestedRunId, "run-0"));
++			assert.equal(fs.existsSync(forkedSessionFile), true);
++			assert.deepEqual(fs.readFileSync(parentSessionFile), parentBytes);
++
++			mockPi.onCall({ output: "nested resumed output" });
++			const resumed = await executor.execute(
++				"nested-fork-resume",
++				{ action: "resume", id: nestedRunId, message: "Continue from the retained nested fork." },
++				new AbortController().signal,
++				undefined,
++				ctx,
++			);
++			assert.equal(resumed.isError, undefined, resumed.content[0]?.text);
++
++			fs.rmSync(forkedSessionFile);
++			const missing = await executor.execute(
++				"nested-fork-missing",
++				{ action: "resume", id: nestedRunId, message: "This must refuse after the nested transcript is removed." },
++				new AbortController().signal,
++				undefined,
++				ctx,
++			);
++			assert.equal(missing.isError, true);
++			assert.match(missing.content[0]?.text ?? "", /not found|does not exist|session/i);
++			assert.deepEqual(fs.readFileSync(parentSessionFile), parentBytes);
++		} finally {
++			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
++		}
++	});
++
+ 	it("completes no-edit foreground runs independently of task prose and tool capability", async () => {
+ 		const cleanRepo = path.join(tempDir, "no-edit-clean-repo");
+ 		fs.mkdirSync(cleanRepo);
+@@ -4411,7 +4487,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+ 		assert.equal(mockPi.callCount(), 0);
+ 	});
+ 
+-	it("applies the foreground timeout default without overriding explicit or agent values", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
++	it("leaves foreground runs unbounded without overriding explicit or agent values", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+ 		mockPi.onCall({ output: "package default" });
+ 		mockPi.onCall({ output: "explicit timeout" });
+ 		mockPi.onCall({ output: "max runtime alias" });
+@@ -4425,8 +4501,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+ 			undefined,
+ 			makeMinimalCtx(tempDir),
+ 		);
+-		assert.equal(defaultResult.details?.timeoutMs, executorMod?.DEFAULT_FOREGROUND_TIMEOUT_MS);
+-		assert.equal(defaultResult.details?.timeoutMs, 30 * 60 * 1000);
++		assert.equal(defaultResult.details?.timeoutMs, undefined);
+ 
+ 		const explicitResult = await defaultExecutor.execute(
+ 			"foreground-timeout-explicit",
+@@ -4465,7 +4540,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+ 		mockPi.onCall({ output: "agent over config" });
+ 		mockPi.onCall({ output: "invalid config ignored" });
+ 
+-		// A global config.timeoutMs replaces the built-in 30-minute foreground backstop.
++		// A global config.timeoutMs establishes a foreground deadline.
+ 		const configExecutor = makeExecutor([makeAgent("echo")], { timeoutMs: NINETY_MIN });
+ 		const configResult = await configExecutor.execute(
+ 			"config-timeout-default",
+@@ -4496,7 +4571,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+ 		);
+ 		assert.equal(agentResult.details?.timeoutMs, 4_000);
+ 
+-		// An invalid config value is ignored -> falls back to the built-in 30-minute default.
++		// An invalid config value is ignored, leaving no deadline.
+ 		const invalidResult = await makeExecutor([makeAgent("echo")], { timeoutMs: -1 }).execute(
+ 			"config-timeout-invalid",
+ 			{ agent: "echo", task: "Task", async: false },
+@@ -4504,7 +4579,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+ 			undefined,
+ 			makeMinimalCtx(tempDir),
+ 		);
+-		assert.equal(invalidResult.details?.timeoutMs, executorMod?.DEFAULT_FOREGROUND_TIMEOUT_MS);
++		assert.equal(invalidResult.details?.timeoutMs, undefined);
+ 	});
+ 
+ 	it("applies the global config timeout default to foreground workflow scripts", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+diff --git a/test/unit/async-execution.test.ts b/test/unit/async-execution.test.ts
+index 94782b5ad4898bacc4dd200c31b2d972f963d5d1..4b194100f4de0d10e541be57c0c2e91d5fa7b46a 100644
+--- a/test/unit/async-execution.test.ts
++++ b/test/unit/async-execution.test.ts
+@@ -7,7 +7,7 @@ import * as os from "node:os";
+ import * as path from "node:path";
+ import { describe, it } from "node:test";
+ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+-import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, DEFAULT_ASYNC_TIMEOUT_MS, emitProcessTerminalEvent, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerLogPaths, resolveAsyncRunnerPreflight } from "../../src/runs/background/async-execution.ts";
++import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, emitProcessTerminalEvent, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerLogPaths, resolveAsyncRunnerPreflight } from "../../src/runs/background/async-execution.ts";
+ import { acquireActiveAsyncCapacity, getActiveAsyncCapacitySnapshot } from "../../src/runs/background/active-async-capacity.ts";
+ import type { AgentConfig } from "../../src/agents/agents.ts";
+ import { DEFAULT_ARTIFACT_CONFIG, DIRS, SUBAGENT_PROCESS_TERMINAL_EVENT } from "../../src/shared/types.ts";
+@@ -259,10 +259,10 @@ describe("async runner execution", () => {
+ 		});
+ 
+ 		assert.ok("steps" in result, "expected successful step build");
+-		assert.equal(result.steps[0]?.timeoutMs, DEFAULT_ASYNC_TIMEOUT_MS);
++		assert.equal(result.steps[0]?.timeoutMs, undefined);
+ 		const parallel = result.steps[1];
+ 		assert.ok(parallel && "parallel" in parallel && Array.isArray(parallel.parallel));
+-		assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [DEFAULT_ASYNC_TIMEOUT_MS, 7_000]);
++		assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [undefined, 7_000]);
+ 	});
+ 
+ 	it("gives async children no default deadline in an interactive session, keeping agent-level deadlines", () => {
+@@ -279,7 +279,7 @@ describe("async runner execution", () => {
+ 		assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [undefined, 7_000]);
+ 	});
+ 
+-	it("bounds async children with config timeoutMs when their agent sets none, in any session", () => {
++	it("keeps async composite children unbounded unless their agent sets a deadline", () => {
+ 		for (const interactive of [true, false]) {
+ 			const result = buildAsyncRunnerSteps("config-timeout-run", {
+ 				chain: [{ parallel: [{ agent: "default-worker", task: "default" }, { agent: "custom-worker", task: "custom" }] }],
+@@ -292,7 +292,7 @@ describe("async runner execution", () => {
+ 			assert.ok("steps" in result, "expected successful step build");
+ 			const parallel = result.steps[0];
+ 			assert.ok(parallel && "parallel" in parallel && Array.isArray(parallel.parallel));
+-			assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [5_400_000, 7_000]);
++			assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [undefined, 7_000]);
+ 		}
+ 	});
+ 
+diff --git a/test/unit/auto-drain.test.ts b/test/unit/auto-drain.test.ts
+index ce1e84c9a8c84bc7f2c174a6b84f2dbdfd20869a..69793d7b9710a58637569ea679a5881c9b2d5254 100644
+--- a/test/unit/auto-drain.test.ts
++++ b/test/unit/auto-drain.test.ts
+@@ -84,6 +84,22 @@ describe("headless background-work auto-drain", () => {
+ 		assert.ok((waits[1]!.timeoutMs ?? 0) < (waits[0]!.timeoutMs ?? 0), "each wait must share one absolute deadline");
+ 	});
+ 
++	it("keeps draining beyond the default observation window without an implicit deadline", async () => {
++		let clock = 0;
++		let waits = 0;
++		await drainOutstandingWork({
++			state: state(),
++			now: () => clock,
++			hasWork: () => waits < 2,
++			wait: async () => {
++				clock += 30 * 60 * 1000 + 1;
++				waits++;
++				return waitResult("Wait window elapsed; work remains active.", false, true);
++			},
++		});
++		assert.equal(waits, 2);
++	});
++
+ 	it("preserves wait errors instead of treating them as a successful drain", async () => {
+ 		await assert.rejects(() => drainOutstandingWork({
+ 			state: state(),
+diff --git a/test/unit/core-tools.test.ts b/test/unit/core-tools.test.ts
+index 19f3c886d4b35a60cb469fabb878cf9430d603f8..34ce7c4c3c18d85ac8c4f887bddeb1ba23e0caf7 100644
+--- a/test/unit/core-tools.test.ts
++++ b/test/unit/core-tools.test.ts
+@@ -407,7 +407,7 @@ describe("the parent session's subagent tools", () => {
+ 		assert.doesNotMatch(notice!, /Results are evidence|Reviewer findings|A failed run blocks its lane/);
+ 	});
+ 
+-	it("give default background launches and resumes no deadline with a UI and 30 minutes without one, and keep an agent's own timeoutMs on resume", { timeout: 120_000 }, async () => {
++	it("give default background launches and resumes no deadline with or without a UI, and keep an agent's own timeoutMs on resume", { timeout: 120_000 }, async () => {
+ 		for (const ui of [true, false]) {
+ 			mockPi.reset();
+ 			mockPi.onCall({ output: "done" });
+@@ -423,7 +423,7 @@ describe("the parent session's subagent tools", () => {
+ 			steps.push(["subagent_resume", { id, message: "More" }], ["subagent_resume", { id: timedId, message: "More" }], "resumed");
+ 			await session.prompt("go");
+ 			const [, launched, , resumed, resumedTimed] = results(session);
+-			assert.deepEqual([launched!.timeoutMs, resumed!.timeoutMs], ui ? [undefined, undefined] : [1_800_000, 1_800_000], results(session).map((reply) => reply.text).join("\n---\n"));
++			assert.deepEqual([launched!.timeoutMs, resumed!.timeoutMs], [undefined, undefined], results(session).map((reply) => reply.text).join("\n---\n"));
+ 			assert.equal(resumedTimed!.timeoutMs, 7_200_000, resumedTimed!.text);
+ 		}
+ 	});
+@@ -541,8 +541,10 @@ describe("the parent session's subagent tools", () => {
+ 		assert.equal(launched!.isError, false, launched!.text);
+ 		const runId = fs.readdirSync(sessionDir).find((name) => name !== "forks");
+ 		assert.ok(runId, launched!.text);
+-		const folder = path.join(sessionDir, runId, "forks");
++		const folder = path.join(sessionDir, runId);
+ 		assert.ok(launched!.text.split("\n").some((line) => line.startsWith("Fork: the child got a copy of this session (") && (line.includes(` under ${folder};`) || line.includes(` under ${folder}.`))), launched!.text);
++		assert.doesNotMatch(launched!.text, /delete its <run id> folder/);
++		assert.match(launched!.text, /Keep copies needed for active runs or later resumption/);
+ 	});
+ 
+ 	it("give a whole workflow the deadline in options.timeoutMs, and run a workflow another extension registered by name", { timeout: 60_000 }, async () => {
+diff --git a/test/unit/fork-context.test.ts b/test/unit/fork-context.test.ts
+index e03258cfb0eaf8a3632c8997742e19d3fac4b764..bdd131f0e1878784948131a7033d82fe3e86148c 100644
+--- a/test/unit/fork-context.test.ts
++++ b/test/unit/fork-context.test.ts
+@@ -236,6 +236,46 @@ describe("createForkContextResolver", () => {
+ 		}
+ 	});
+ 
++	it("uses configured per-index roots without changing the persisted parent", () => {
++		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-configured-root-"));
++		try {
++			const parentDir = path.join(tempDir, "parent-sessions");
++			const configuredRoot = path.join(tempDir, "configured-child-sessions", "async-run-id");
++			const parent = SessionManager.create(tempDir, parentDir);
++			parent.appendMessage({ role: "user", content: "parent prompt" });
++			parent.appendMessage({ role: "assistant", content: "parent response" });
++			const parentSessionFile = parent.getSessionFile();
++			const leafId = parent.getLeafId();
++
++			assert.ok(parentSessionFile);
++			assert.ok(leafId);
++			const parentBytes = fs.readFileSync(parentSessionFile);
++			const resolver = createForkContextResolver({
++				getSessionFile: () => parentSessionFile,
++				getLeafId: () => leafId,
++			}, "fork", {
++				runDirName: () => "async-run-id",
++				sessionDirForIndex: (index = 0) => path.join(configuredRoot, `run-${index}`),
++			});
++
++			const childSessionFiles = [resolver.sessionFileForIndex(0), resolver.sessionFileForIndex(1)];
++			assert.deepEqual(
++				childSessionFiles.map((file) => path.dirname(file!)),
++				[path.join(configuredRoot, "run-0"), path.join(configuredRoot, "run-1")],
++			);
++			assert.notEqual(childSessionFiles[0], childSessionFiles[1]);
++			assert.deepEqual(fs.readFileSync(parentSessionFile), parentBytes);
++			for (const childSessionFile of childSessionFiles) {
++				assert.ok(childSessionFile);
++				assert.equal(fs.existsSync(childSessionFile), true);
++				const header = JSON.parse(fs.readFileSync(childSessionFile, "utf-8").split("\n")[0]);
++				assert.equal(header.parentSession, parentSessionFile);
++			}
++		} finally {
++			fs.rmSync(tempDir, { recursive: true, force: true });
++		}
++	});
++
+ 	it("fails clearly when the parent session file is missing", () => {
+ 		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-user-only-"));
+ 		try {
+diff --git a/test/unit/pi-coding-agent-dir.test.ts b/test/unit/pi-coding-agent-dir.test.ts
+index 977bfb652712279e7ad615f97eb165eeb9433caf..dd918b378f7bcba72dfea8f8044ce4fd4ae2f89c 100644
+--- a/test/unit/pi-coding-agent-dir.test.ts
++++ b/test/unit/pi-coding-agent-dir.test.ts
+@@ -282,7 +282,11 @@ Package skill content.
+ 		const finished = `fork-finished-${process.pid}`;
+ 		const recent = `fork-recent-${process.pid}`;
+ 		for (const runId of [finished, recent]) writeFile(copy(runId), "{}\n");
++		const configuredCopy = path.join(defaultSessionDir, `configured-${process.pid}`, "run-0", "child.jsonl");
++		writeFile(configuredCopy, "{}\n");
+ 		const oldTime = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
++		fs.utimesSync(configuredCopy, oldTime, oldTime);
++		fs.utimesSync(path.dirname(configuredCopy), oldTime, oldTime);
+ 		fs.utimesSync(copy(finished), oldTime, oldTime);
+ 		fs.utimesSync(path.dirname(copy(finished)), oldTime, oldTime);
+ 
+@@ -290,6 +294,7 @@ Package skill content.
+ 
+ 		assert.equal(fs.existsSync(path.dirname(copy(finished))), false);
+ 		assert.equal(fs.existsSync(copy(recent)), true);
++		assert.equal(fs.existsSync(configuredCopy), true);
+ 	});
+ 
+ 	it("resolves configured artifact directory preferences", () => {
+diff --git a/test/unit/schemas.test.ts b/test/unit/schemas.test.ts
+index 38c5afe01d5c7b41219b11bda48d38d6fa2d1697..03cbb6cc5cb3a57e414a3662f919b4903e3e0ff9 100644
+--- a/test/unit/schemas.test.ts
++++ b/test/unit/schemas.test.ts
+@@ -268,6 +268,11 @@ describe("SubagentParams schema", { skip: !schemasAvailable ? "typebox not avail
+ 		assert.ok(maxRuntimeSchema, "maxRuntimeMs schema should exist");
+ 		assert.equal(timeoutSchema.minimum, 1);
+ 		assert.equal(maxRuntimeSchema.minimum, 1);
++		assert.match(String(timeoutSchema.description ?? ""), /foreground and single async runs/i);
++		assert.match(String(timeoutSchema.description ?? ""), /use config timeoutMs when set; otherwise no runtime deadline/i);
++		assert.match(String(timeoutSchema.description ?? ""), /async composites have no default parent deadline/i);
++		assert.doesNotMatch(String(timeoutSchema.description ?? ""), /foreground-only/i);
++		assert.match(String(maxRuntimeSchema.description ?? ""), /timeoutMs/i);
+ 		assert.match(String(maxRuntimeSchema.description ?? ""), /Alias timeoutMs \(same defaults\)/);
+ 		assert.equal(turnBudgetSchema, undefined);
+ 		assert.equal(toolBudgetSchema?.properties?.soft?.minimum, 1);
+diff --git a/test/unit/timeout-defaults.test.ts b/test/unit/timeout-defaults.test.ts
+index b8f63bcbe54e57c278404f883b6914f665e09fcd..c2110c540f662a84ad8022db3baab8db916777a3 100644
+--- a/test/unit/timeout-defaults.test.ts
++++ b/test/unit/timeout-defaults.test.ts
+@@ -1,30 +1,19 @@
+ import assert from "node:assert/strict";
+ import { describe, it } from "node:test";
+-import {
+-	DEFAULT_FOREGROUND_TIMEOUT_MS,
+-	resolveSingleAgentLaunchTimeout,
+-} from "../../src/runs/foreground/subagent-executor.ts";
+-import { DEFAULT_ASYNC_TIMEOUT_MS } from "../../src/runs/background/async-execution.ts";
++import { resolveSingleAgentLaunchTimeout } from "../../src/runs/foreground/subagent-executor.ts";
+ import { resolveConfigDefaultTimeoutMs } from "../../src/extension/config.ts";
+ 
+ describe("single-agent launch timeout wiring", () => {
+-	it("async runs default to DEFAULT_ASYNC_TIMEOUT_MS when no explicit/agent timeout", () => {
+-		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true), {
+-			timeoutMs: DEFAULT_ASYNC_TIMEOUT_MS,
+-		});
+-	});
+-
+-	it("foreground runs default to DEFAULT_FOREGROUND_TIMEOUT_MS when no explicit/agent timeout", () => {
+-		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false), {
+-			timeoutMs: DEFAULT_FOREGROUND_TIMEOUT_MS,
+-		});
++	it("leaves async and foreground runs unbounded when no deadline is configured", () => {
++		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true), {});
++		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false), {});
+ 	});
+ 
+-	it("gives an interactive session's async runs no default deadline, while config, explicit and foreground deadlines still apply", () => {
++	it("leaves interactive runs unbounded unless config or explicit deadlines apply", () => {
+ 		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true, undefined, true), {});
+ 		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true, 5_400_000, true), { timeoutMs: 5_400_000 });
+ 		assert.deepEqual(resolveSingleAgentLaunchTimeout({ timeoutMs: 5_000 }, true, undefined, true), { timeoutMs: 5_000 });
+-		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false, undefined, true), { timeoutMs: DEFAULT_FOREGROUND_TIMEOUT_MS });
++		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false, undefined, true), {});
+ 	});
+ 
+ 	it("explicit timeoutMs wins over the async default", () => {
+@@ -91,7 +80,7 @@ describe("single-agent launch timeout wiring", () => {
+ 
+ 	const NINETY_MIN = 90 * 60 * 1000;
+ 
+-	it("applies the global config default in place of the foreground backstop", () => {
++	it("applies the global config default to foreground runs", () => {
+ 		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false, NINETY_MIN), {
+ 			timeoutMs: NINETY_MIN,
+ 		});
+@@ -108,7 +97,7 @@ describe("single-agent launch timeout wiring", () => {
+ 		);
+ 	});
+ 
+-	it("applies the global config default in place of the single-agent async backstop", () => {
++	it("applies the global config default to single-agent async runs", () => {
+ 		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true, NINETY_MIN), {
+ 			timeoutMs: NINETY_MIN,
+ 		});

@@ -4,6 +4,8 @@
 
 ## [0.91.0] - 2026-12-20
 
+**Fork difference:** Unlike the upstream description below, this fork has no implicit 30-minute runtime kill for foreground or headless runs. Configured global deadlines do not apply to native async composite children; explicit and agent deadlines still apply.
+
 ### Highlights
 
 - Your agent gets nine small tools in place of 0.90's one large tool and its skill. Once it delegates, it carries less than a third of the context it did, with every feature kept; rarely used features such as schedules and missions load through Pi's tool search only when needed. If your AGENTS.md, prompts or permission rules name `subagent` or load the `pi-subagents` skill, see the **Breaking** entry under Changed.
