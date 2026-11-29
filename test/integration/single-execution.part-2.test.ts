@@ -5190,18 +5190,21 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 
 	for (const reason of ["need_decision", "progress_update"] as const) {
 		it(`foreground timeoutMs ${reason === "need_decision" ? "pauses while a child waits on" : "keeps running through"} contact_supervisor ${reason}`, async () => {
+			// The run deadline includes child startup; leave Windows time to reach the tool event.
+			const timeoutMs = process.platform === "win32" ? 2_000 : 250;
+			const waitMs = process.platform === "win32" ? 3_000 : 400;
 			mockPi.onCall({ steps: [
 				{ delay: 40, jsonl: [{ ...events.toolStart("contact_supervisor", { reason, message: "Question" }), toolCallId: "ask-1" }] },
-				{ delay: 400, jsonl: [{ ...events.toolEnd("contact_supervisor"), toolCallId: "ask-1" }] },
+				{ delay: waitMs, jsonl: [{ ...events.toolEnd("contact_supervisor"), toolCallId: "ask-1" }] },
 				{ delay: 40, jsonl: [events.assistantMessage("Done")] },
 			] });
-			const result = await runSync(tempDir, makeAgentConfigs(["worker"]), "worker", "Task", { timeoutMs: 250, acceptance: false });
+			const result = await runSync(tempDir, makeAgentConfigs(["worker"]), "worker", "Task", { timeoutMs, acceptance: false });
 			if (reason === "need_decision") {
 				assert.equal(result.exitCode, 0, result.error);
 				assert.notEqual(result.timedOut, true);
 			} else {
 				assert.equal(result.timedOut, true);
-				assert.equal(result.error, "Subagent timed out after 250ms.");
+				assert.equal(result.error, `Subagent timed out after ${timeoutMs}ms.`);
 			}
 		});
 	}
