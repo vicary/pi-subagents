@@ -9,6 +9,13 @@ describe("single-agent launch timeout wiring", () => {
 		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false), {});
 	});
 
+	it("leaves interactive runs unbounded unless config or explicit deadlines apply", () => {
+		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true, undefined, true), {});
+		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true, 5_400_000, true), { timeoutMs: 5_400_000 });
+		assert.deepEqual(resolveSingleAgentLaunchTimeout({ timeoutMs: 5_000 }, true, undefined, true), { timeoutMs: 5_000 });
+		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false, undefined, true), {});
+	});
+
 	it("explicit timeoutMs wins over the async default", () => {
 		assert.deepEqual(resolveSingleAgentLaunchTimeout({ timeoutMs: 5_000 }, true), {
 			timeoutMs: 5_000,
@@ -73,7 +80,7 @@ describe("single-agent launch timeout wiring", () => {
 
 	const NINETY_MIN = 90 * 60 * 1000;
 
-	it("applies the global config default in place of the foreground backstop", () => {
+	it("applies the global config default to foreground runs", () => {
 		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, false, NINETY_MIN), {
 			timeoutMs: NINETY_MIN,
 		});
@@ -90,7 +97,7 @@ describe("single-agent launch timeout wiring", () => {
 		);
 	});
 
-	it("applies the global config default in place of the single-agent async backstop", () => {
+	it("applies the global config default to single-agent async runs", () => {
 		assert.deepEqual(resolveSingleAgentLaunchTimeout({}, true, NINETY_MIN), {
 			timeoutMs: NINETY_MIN,
 		});
