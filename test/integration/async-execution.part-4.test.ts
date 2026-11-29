@@ -1239,7 +1239,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		}
 	});
 
-	it("keeps an appended step's config deadline, so it gets no check-ins", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+	it("checks in on an appended step without an agent deadline despite the global config", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ delay: 2_000, output: "first done" });
 		mockPi.onCall({ delay: 2_500, output: "appended done" });
 		const id = `async-check-in-append-${Date.now().toString(36)}`;
@@ -1259,7 +1259,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.equal(result.success, true, result.error);
 		const rows = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 		assert.equal(rows.filter((row) => row.type === "subagent.chain.append.accepted").length, 1);
-		assert.deepEqual(rows.filter((row) => row.type === "subagent.control" && row.event?.reason === "check_in" && row.event.index === 1), []);
+		assert.ok(rows.some((row) => row.type === "subagent.control" && row.event?.reason === "check_in" && row.event.index === 1));
 	});
 
 	it("reads each step's own deadline for check-ins after a dynamic fan-out group", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
