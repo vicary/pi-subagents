@@ -1,4 +1,4 @@
-import type { JsonSchemaObject, ResolvedToolBudget, RunFanoutBudgetDescriptor, SubagentState } from "../../shared/types.ts";
+import type { JsonSchemaObject, NestedChildScope, ResolvedToolBudget, RunFanoutBudgetDescriptor, SubagentState } from "../../shared/types.ts";
 import type { ThinkingLevel } from "../../shared/model-info.ts";
 import type { NestedPathEntry } from "./nested-path.ts";
 import type { PermissionRules } from "./permissions.ts";
@@ -79,6 +79,8 @@ export interface ChildRuntimeConfig {
 	/** Route the child reports nested runs on; set only for fanout-authorized children. */
 	nestedRoute?: ChildNestedRoute;
 	nestedParent?: ChildNestedParent;
+	/** A revived child still owns the children of the runs it continues; they stay where those runs recorded them. */
+	revivedNestedScopes?: NestedChildScope[];
 	runFanoutBudget?: RunFanoutBudgetDescriptor;
 	/** Nesting depth of this child (1 for a top-level parent's child). */
 	depth: number;
@@ -106,7 +108,8 @@ export interface ChildRuntimeConfig {
 	toolDiagnostic?: (diagnostic: ChildToolDiagnostic | undefined) => void;
 	/** Receives the runtime-acknowledged extension ids when the child run ends. */
 	runtimeAcknowledgements?: (ids: string[]) => void;
-	fast: boolean;
+	/** true requests the Fast tier; an explicit false strips a Fast tier another payload hook added; undefined leaves the payload alone. */
+	fast?: boolean;
 }
 
 export function childSupervisorMetadata(config: ChildRuntimeConfig): ChildSupervisorMetadata | undefined {

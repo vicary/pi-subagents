@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { HerdrCorePlacedRunOwner, herdrCoreHost, type HerdrCoreConnection } from "../../src/runs/shared/herdr-core-host.ts";
@@ -8,6 +7,7 @@ import { formatHerdrMachineRunnerUnsupported, parseHerdrCoreMachineCatalog, reso
 import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
 import type { PlacementMachineAccess } from "../../src/runs/shared/placement-host.ts";
 import type { HerdrCoreRemoteMachineReference } from "../../src/shared/types.ts";
+import { fakeCoreConnection as connection, tempDir } from "../support/herdr-core-fakes.ts";
 
 const CATALOG = {
 	machines: [
@@ -34,21 +34,6 @@ function fakeHc(dir: string, catalog: unknown = CATALOG): string {
 
 function coreEnv(dir: string): NodeJS.ProcessEnv {
 	return { PATH: process.env.PATH ?? "/usr/bin:/bin", HC_TERMINAL_ID: "t1", HC_TERMINAL_SOCKET: path.join(dir, "core.sock") };
-}
-
-function tempDir(prefix: string): string { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix))); }
-
-function connection(calls: Call[], terminal: Record<string, unknown>, access?: PlacementMachineAccess): HerdrCoreConnection {
-	return {
-		parentTerminal: "t1",
-		...(access ? { access } : {}),
-		client: {
-			async call(method, params = {}) { calls.push({ method, params }); return terminal as never; },
-			async subscribe() { return () => {}; },
-		},
-		async forwardRemoteSocket(socketPath) { return { socketPath, async close() {} }; },
-		async close() {},
-	};
 }
 
 /** Real shell access standing in for ssh: HOME holds `bin/pi` when `withPi`, and the login shell puts `$HOME/bin` on PATH. */
@@ -184,7 +169,10 @@ describe("Herdr Core remote machines", { skip: process.platform === "win32" }, (
 		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
 	});
 
-	it("launches the remote Pi that the machine's login shell finds, with on and caller and never parent", async () => {
+	it("launches the remote Pi that the machine's login shell finds without forwarding the local Pi agent directory", async (t) => {
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = "/home/operator/.pi/custom-profile";
+		t.after(() => { if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousAgentDir; });
 		const root = tempDir("hc-launch-");
 		try {
 			const { access, pi } = loginShellAccess(root, true);

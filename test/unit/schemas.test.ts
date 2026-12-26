@@ -227,7 +227,6 @@ describe("SubagentParams schema", { skip: !schemasAvailable ? "typebox not avail
 		const properties = SubagentParams?.properties as Record<string, JsonSchemaNode> | undefined;
 		assert.equal(properties?.task?.type, "string");
 		assert.match(String(properties?.task?.description ?? ""), /one-child/i);
-		assert.match(String((properties?.agent as JsonSchemaNode | undefined)?.description ?? ""), /one-child/i);
 		assert.equal(properties?.clarify, undefined, "clarify should not be model-facing");
 		assert.ok(properties?.output, "output remains a workflow child default");
 		assert.match(String(properties?.output?.description ?? ""), /relative workflow paths use managed artifact routing/i);
@@ -247,27 +246,6 @@ describe("SubagentParams schema", { skip: !schemasAvailable ? "typebox not avail
 		assert.equal(actionSchema.type, "string");
 		assert.equal(actionSchema.minLength, 1);
 		assert.equal(actionSchema.enum, undefined);
-		const description = String(actionSchema.description ?? "");
-		assert.match(description, /Management\/control only; omit for execution/);
-		assert.match(description, /validate accepts workflow: true or a script path/);
-		assert.match(description, /docs\/tool-reference\.md/);
-		assert.doesNotMatch(description, /orchestration\./);
-	});
-
-	it("accepts prompt-free capability discovery on list requests", () => {
-		const capabilitiesSchema = SubagentParams?.properties?.capabilities;
-		assert.ok(capabilitiesSchema, "capabilities schema should exist");
-		assert.equal(capabilitiesSchema.type, "boolean");
-		const description = String(capabilitiesSchema.description ?? "");
-		assert.match(description, /list:/i);
-		assert.match(description, /compact/i);
-		assert.match(description, /system prompt/i);
-
-		if (CompileSchema) {
-			const validator = CompileSchema(SubagentParams);
-			assert.equal(validator.Check({ action: "list", capabilities: true }), true);
-			assert.equal(validator.Check({ action: "list", capabilities: "true" }), false);
-		}
 	});
 
 	it("keeps agentContract.version as integer bounds without an enum (Gemini schema subset)", () => {
@@ -281,7 +259,7 @@ describe("SubagentParams schema", { skip: !schemasAvailable ? "typebox not avail
 		assert.equal(version.enum, undefined);
 	});
 
-	it("documents workflow timeout aliases and omits removed turn budgets", () => {
+	it("keeps the workflow timeout alias and omits removed turn budgets", () => {
 		const timeoutSchema = SubagentParams?.properties?.timeoutMs;
 		const maxRuntimeSchema = SubagentParams?.properties?.maxRuntimeMs;
 		const turnBudgetSchema = SubagentParams?.properties?.turnBudget;

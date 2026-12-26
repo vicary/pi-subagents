@@ -7,6 +7,7 @@ import { snapshotRequiredChildExtensions } from "../../shared/required-child-ext
 import { normalizeWorkflowLaneMetadata } from "../shared/lane-metadata.ts";
 import { validateAcceptanceInput } from "../shared/acceptance.ts";
 import { validateToolBudgetConfig } from "../shared/tool-budget.ts";
+import { validateUsageBudgetConfig } from "../shared/usage-budget.ts";
 import { intersectSubagentCapabilityCeilings, normalizeCapabilityCeilingAllowedAgents, parseSubagentCapabilityCeiling, type ResolvedSubagentCapabilityCeiling } from "../shared/capability-ceiling.ts";
 import { validateRunFanoutBudgetDescriptor } from "../shared/run-fanout-budget.ts";
 import { ownsRun } from "../shared/run-ownership.ts";
@@ -287,9 +288,11 @@ function validateStatusForResume(status: AsyncStatus | null, source: string): vo
 			const stepRecord = step as Record<string, unknown>;
 			if (typeof stepRecord.agent !== "string") throw new Error(`Invalid async status '${source}': steps[${index}].agent must be a string.`);
 			if (stepRecord.sessionFile !== undefined && typeof stepRecord.sessionFile !== "string") throw new Error(`Invalid async status '${source}': steps[${index}].sessionFile must be a string.`);
+			if (stepRecord.cwd !== undefined && typeof stepRecord.cwd !== "string") throw new Error(`Invalid async status '${source}': steps[${index}].cwd must be a string.`);
 			if (stepRecord.sessionName !== undefined && typeof stepRecord.sessionName !== "string") throw new Error(`Invalid async status '${source}': steps[${index}].sessionName must be a string.`);
 			if (stepRecord.model !== undefined && typeof stepRecord.model !== "string") throw new Error(`Invalid async status '${source}': steps[${index}].model must be a string.`);
 			if (stepRecord.launchModel !== undefined && typeof stepRecord.launchModel !== "string") throw new Error(`Invalid async status '${source}': steps[${index}].launchModel must be a string.`);
+			if (stepRecord.launchThinking !== undefined && stepRecord.launchThinking !== null) stepRecord.launchThinking = parseThinkingLevel(stepRecord.launchThinking, `async status '${source}' steps[${index}].launchThinking`);
 			if (stepRecord.thinking !== undefined && typeof stepRecord.thinking !== "string") throw new Error(`Invalid async status '${source}': steps[${index}].thinking must be a string.`);
 			if (stepRecord.thinkingCeiling !== undefined) stepRecord.thinkingCeiling = parseThinkingLevel(stepRecord.thinkingCeiling, `async status '${source}' steps[${index}].thinkingCeiling`);
 			if (stepRecord.launchContractDigest !== undefined && typeof stepRecord.launchContractDigest !== "string") throw new Error(`Invalid async status '${source}': steps[${index}].launchContractDigest must be a string.`);
@@ -331,10 +334,11 @@ export function readAsyncRecoveryDescriptor(runsRoot: string, runId: string): St
 		"modelResponseAliases", "version", "launchContractDigest", "sourceRunId", "agentContract", "agent", "sessionFile", "cwd", "model", "modelProvider", "modelOverrideFromParent", "modelOrigin", "fast", "thinking", "thinkingCeiling", "tools", "allowNestedSubagents", "allowedAgents", "extensions",
 		"subagentOnlyExtensions", "mcpDirectTools", "excludeTools", "mutationTools", "systemPrompt", "systemPromptMode", "inheritProjectContext", "inheritGlobalContext", "inheritSkills", "skills",
 		"skillPath", "agentFilePath", "memory", "outputPath", "outputMode", "structuredOutputSchema", "acceptance", "sessionDir", "artifactConfig",
-		"artifactsDir", "maxOutput", "controlConfig", "context", "intercomBridge", "absoluteDeadlineAt", "initialTurnBudget", "initialToolBudget", "maxSubagentDepth", "share", "capabilityCeiling",
+		"artifactsDir", "maxOutput", "controlConfig", "context", "intercomBridge", "absoluteDeadlineAt", "initialTurnBudget", "initialToolBudget", "usageBudget", "maxSubagentDepth", "share", "capabilityCeiling",
 		"launchResolvedExtensions", "runFanoutBudget", "lane", "baseRef", "launcher", "requiredLauncher", "sessionId", "managedWorktree",
 		"extensionBindings",
 		"requiredExtensions",
+		"nestedChildScopes",
 	]);
 	for (const field of Object.keys(parsed)) {
 		if (!allowedFields.has(field)) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': unknown field '${field}'.`);
@@ -429,6 +433,10 @@ export function readAsyncRecoveryDescriptor(runsRoot: string, runId: string): St
 		const result = validateToolBudgetConfig(parsed.initialToolBudget, "recoveryDescriptor.initialToolBudget");
 		if (result.error) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': ${result.error}`);
 	}
+	if (parsed.usageBudget !== undefined) {
+		const result = validateUsageBudgetConfig(parsed.usageBudget, "recoveryDescriptor.usageBudget");
+		if (result.error) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': ${result.error}`);
+	}
 	if (parsed.maxOutput !== undefined) {
 		if (!parsed.maxOutput || typeof parsed.maxOutput !== "object" || Array.isArray(parsed.maxOutput)) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': maxOutput must be an object.`);
 		for (const field of ["bytes", "lines"] as const) {
@@ -463,6 +471,13 @@ export function readAsyncRecoveryDescriptor(runsRoot: string, runId: string): St
 		if (!Array.isArray(control.notifyChannels) || control.notifyChannels.some((item) => item !== "event" && item !== "async" && item !== "intercom")) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': controlConfig.notifyChannels is invalid.`);
 	}
 	if (parsed.acceptance !== undefined) parsed.acceptance = normalizeRecoveryAcceptance(parsed.acceptance, descriptorPath);
+	if (parsed.nestedChildScopes !== undefined) {
+		const nonEmpty = (value: unknown) => typeof value === "string" && value.length > 0;
+		const valid = Array.isArray(parsed.nestedChildScopes) && parsed.nestedChildScopes.every((scope: { route?: Record<string, unknown>; parentRunId?: unknown } | null) =>
+			!!scope?.route && typeof scope.route === "object" && nonEmpty(scope.parentRunId)
+			&& ["rootRunId", "eventSink", "controlInbox", "capabilityToken"].every((field) => nonEmpty(scope.route![field])));
+		if (!valid) throw new Error(`Invalid async recovery descriptor '${descriptorPath}': nestedChildScopes is invalid.`);
+	}
 	return parsed as unknown as SteeringRecoveryDescriptor;
 }
 
@@ -486,6 +501,23 @@ function launchedWorktreeCwdWithoutHandoff(runId: string, launchCwd: string, lau
 		throw new Error(`Async run '${runId}' ran in a managed worktree (${launched.provider === "native" ? launched.cwd : `branch ${launched.branch}`}) that no longer exists; it cannot resume in the source checkout.`);
 	}
 	return cwd;
+}
+
+/**
+ * The cwd a revived child runs in: its managed worktree when it ran in one, else its launch cwd, which
+ * must still exist. A recovery descriptor is the only source of the launch cwd when one exists.
+ */
+export function resolveResumeCwd(runId: string, asyncDir: string | undefined, index: number, recoveryDescriptor: SteeringRecoveryDescriptor | undefined, recordedWorktreePath: string | undefined, recordedCwd: string | undefined): { cwd?: string; managedWorktree: boolean } {
+	const handoffWorktreeCwd = asyncDir && (!recoveryDescriptor || recoveryDescriptor.managedWorktree)
+		? resolveRetainedWorktreeCwd(parallelHandoffPath(asyncDir), runId, index, recordedWorktreePath)
+		: undefined;
+	const managedWorktreeCwd = recoveryDescriptor?.managedWorktree
+		? handoffWorktreeCwd
+			? assertLaunchedWorktreeCwd(runId, recoveryDescriptor.cwd, recoveryDescriptor.managedWorktree, handoffWorktreeCwd)
+			: launchedWorktreeCwdWithoutHandoff(runId, recoveryDescriptor.cwd, recoveryDescriptor.managedWorktree)
+		: handoffWorktreeCwd;
+	const cwd = validateResumeCwd(runId, managedWorktreeCwd ?? (recoveryDescriptor ? recoveryDescriptor.cwd : recordedCwd));
+	return { ...(cwd ? { cwd } : {}), managedWorktree: managedWorktreeCwd !== undefined };
 }
 
 function validateResumeSessionFile(runId: string, sessionFile: string): string {
@@ -637,7 +669,9 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 	if (!sessionFile && requireSessionFile) throw new Error(`Async run '${runId}' child ${index} does not have a persisted session file to resume from.`);
 	const resolvedSessionFile = sessionFile ? validateResumeSessionFile(runId, sessionFile) : undefined;
 	const stepModel = recoveryDescriptor ? recoveryDescriptor.model : statusSteps[index]?.launchModel ?? statusSteps[index]?.model ?? resultSteps[index]?.model ?? (stepCount === 1 ? result?.model : undefined);
-	const stepThinking = recoveryDescriptor ? recoveryDescriptor.thinking : statusSteps[index]?.thinking ?? resultSteps[index]?.thinking ?? (stepCount === 1 ? result?.thinking : undefined);
+	const stepThinking = recoveryDescriptor ? recoveryDescriptor.thinking
+		: selectedStatusStep?.launchThinking !== undefined ? selectedStatusStep.launchThinking ?? undefined
+		: selectedStatusStep?.thinking ?? resultSteps[index]?.thinking ?? (stepCount === 1 ? result?.thinking : undefined);
 	const thinkingCeiling = recoveryDescriptor ? recoveryDescriptor.thinkingCeiling : statusSteps[index]?.thinkingCeiling;
 	// A workflow's admission ceiling comes only from the parent-owned launch record of its run directory:
 	// a run behind a launcher can write its own status.json (including a directory nested in it) and the
@@ -651,15 +685,7 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 		: mode === "workflow"
 		? (workflowLaunch?.ok ? workflowLaunch.record.admissionCapabilityCeiling : undefined)
 		: intersectSubagentCapabilityCeilings(status?.capabilityCeiling, statusSteps[index]?.capabilityCeiling, result?.capabilityCeiling, resultSteps[index]?.capabilityCeiling);
-	const handoffWorktreeCwd = location.asyncDir && (!recoveryDescriptor || recoveryDescriptor.managedWorktree)
-		? resolveRetainedWorktreeCwd(parallelHandoffPath(location.asyncDir), runId, index, statusSteps[index]?.worktreePath)
-		: undefined;
-	const managedWorktreeCwd = recoveryDescriptor?.managedWorktree
-		? handoffWorktreeCwd
-			? assertLaunchedWorktreeCwd(runId, recoveryDescriptor.cwd, recoveryDescriptor.managedWorktree, handoffWorktreeCwd)
-			: launchedWorktreeCwdWithoutHandoff(runId, recoveryDescriptor.cwd, recoveryDescriptor.managedWorktree)
-		: handoffWorktreeCwd;
-	const resumeCwd = validateResumeCwd(runId, managedWorktreeCwd ?? (recoveryDescriptor ? recoveryDescriptor.cwd : status?.cwd ?? result?.cwd));
+	const { cwd: resumeCwd, managedWorktree } = resolveResumeCwd(runId, location.asyncDir ?? undefined, index, recoveryDescriptor, statusSteps[index]?.worktreePath, statusSteps[index]?.cwd ?? status?.cwd ?? result?.cwd);
 
 	return {
 		kind: "revive",
@@ -671,7 +697,7 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 		...(statusSteps[index]?.sessionName ?? resultSteps[index]?.sessionName ? { sessionName: statusSteps[index]?.sessionName ?? resultSteps[index]?.sessionName } : {}),
 		index,
 		...(resumeCwd ? { cwd: resumeCwd } : {}),
-		...(managedWorktreeCwd ? { managedWorktree: true } : {}),
+		...(managedWorktree ? { managedWorktree: true } : {}),
 		...(resolvedSessionFile ? { sessionFile: resolvedSessionFile } : {}),
 		...(stepModel ? { model: stepModel } : {}),
 		...(stepThinking ? { thinking: stepThinking } : {}),

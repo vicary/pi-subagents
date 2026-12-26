@@ -412,7 +412,7 @@ function stubPi(session: Record<string, unknown> = {}, onReload?: () => void): P
 		createAgentSession: async () => ({ session: { bindExtensions: async () => {}, dispose() {}, extensionRunner: { hasHandlers: () => false }, subscribe: () => () => {}, prompt: async () => {}, abort: async () => {}, steer: async () => {}, followUp: async () => {}, messages: [], sessionId: "s", ...session } }),
 	} as unknown as PiCodingAgentModule;
 }
-const stubLaunch: ChildSessionLaunch = { cwd: process.cwd(), storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1, fast: false } as ChildSessionLaunch["runtime"] };
+const stubLaunch: ChildSessionLaunch = { cwd: process.cwd(), storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1 } as ChildSessionLaunch["runtime"] };
 
 describe("default child session factory", () => {
 	it("serializes process env through extension loading and session start across concurrent launches", async () => {
@@ -542,7 +542,7 @@ describe("default child session factory", () => {
 		let refreshed = false;
 		let pendingRuntime: { pendingProviderRegistrations: unknown[]; pendingNativeProviderRegistrations: unknown[] } | undefined;
 		const pi = stubPi();
-		pi.ModelRuntime = { create: async () => ({ registerProvider: (name: string) => { registeredProviders.push(name); }, registerNativeProvider: (provider: { id: string }) => { registeredNativeProviders.push(provider.id); }, refresh: async () => { refreshed = true; } }) } as unknown as PiCodingAgentModule["ModelRuntime"];
+		pi.ModelRuntime = { create: async () => ({ registerProvider: (name: string) => { registeredProviders.push(name); }, registerNativeProvider: (provider: { id: string }) => { registeredNativeProviders.push(provider.id); }, refresh: async () => { refreshed = true; }, getModels: () => [] }) } as unknown as PiCodingAgentModule["ModelRuntime"];
 		pi.DefaultResourceLoader = class {
 			runtime = {
 				pendingProviderRegistrations: [{ name: "router", config: { models: [{ id: "mimo-v2.5" }] }, extensionPath: "/extensions/router.ts" }],
@@ -568,6 +568,27 @@ describe("default child session factory", () => {
 		assert.deepEqual(pendingRuntime?.pendingNativeProviderRegistrations, []);
 	});
 
+	it("starts the child on its exact provider when another provider differs only by case (#3509)", async () => {
+		const custom = { provider: "DeepSeek", id: "deepseek-v4-flash" };
+		const gateway = { provider: "openrouter", id: "deepseek/deepseek-v4-flash" };
+		// Pi 1.10's text resolver folds `DeepSeek` into the built-in `deepseek`, then picks an authenticated gateway or reports ambiguity.
+		for (const folded of [{ model: gateway }, { error: `Model "DeepSeek/deepseek-v4-flash:high" is ambiguous across providers` }]) {
+			let started: { model?: unknown; thinkingLevel?: unknown } | undefined;
+			const pi = stubPi();
+			pi.ModelRuntime = { create: async () => ({ getModels: () => [{ provider: "deepseek", id: "deepseek-chat" }, gateway, custom] }) } as unknown as PiCodingAgentModule["ModelRuntime"];
+			pi.resolveCliModel = (() => folded) as unknown as PiCodingAgentModule["resolveCliModel"];
+			pi.createAgentSession = (async (options) => {
+				started = options;
+				return { session: { bindExtensions: async () => {}, dispose() {}, extensionRunner: { hasHandlers: () => false }, subscribe: () => () => {}, prompt: async () => {}, abort: async () => {}, steer: async () => {}, followUp: async () => {}, messages: [], sessionId: "s" } };
+			}) as unknown as PiCodingAgentModule["createAgentSession"];
+
+			await createDefaultChildSessionFactory({ loadPiCodingAgent: async () => pi }).create({ ...stubLaunch, model: "DeepSeek/deepseek-v4-flash:high" });
+
+			assert.equal(started?.model, custom);
+			assert.equal(started?.thinkingLevel, "high");
+		}
+	});
+
 	it("reports the context window an extension raised while the child session started", async () => {
 		const session = { model: { provider: "openai-codex", id: "gpt-6-sol", contextWindow: 272_000 }, async bindExtensions() { this.model = { ...this.model, contextWindow: 1_050_000 }; } };
 		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => stubPi(session) });
@@ -581,7 +602,7 @@ describe("default child session factory", () => {
 		let refreshed = false;
 		let pendingRuntime: { pendingProviderRegistrations?: unknown[] } | undefined;
 		const pi = stubPi();
-		pi.ModelRuntime = { create: async () => ({ registerProvider: (name: string) => { registeredProviders.push(name); }, registerNativeProvider: () => {}, refresh: async () => { refreshed = true; } }) } as unknown as PiCodingAgentModule["ModelRuntime"];
+		pi.ModelRuntime = { create: async () => ({ registerProvider: (name: string) => { registeredProviders.push(name); }, registerNativeProvider: () => {}, refresh: async () => { refreshed = true; }, getModels: () => [] }) } as unknown as PiCodingAgentModule["ModelRuntime"];
 		pi.DefaultResourceLoader = class {
 			runtime = {
 				pendingProviderRegistrations: [{ name: "router", config: { models: [{ id: "mimo-v2.5" }] }, extensionPath: "/extensions/router.ts" }],
@@ -778,7 +799,7 @@ describe("default child session factory", () => {
 });
 
 /** MCP connects after session_start. Its tool_call hook waits for the connection, not a separate registration timer. */
-function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add", "srv/add"]], connect?: Promise<void>) {
+function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add", "srv/add"]], connect?: Promise<void>, codemodeReach = ["mcp__srv"]) {
 	type Tool = { name: string; label?: string; exposure: string; reachesTools?: () => string[] };
 	type Handler = (event: { toolName?: string }, ctx: { signal?: AbortSignal }) => unknown;
 	const registry = new Map<string, string>();
@@ -786,11 +807,12 @@ function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add",
 	const handlers = new Map<string, Handler[]>();
 	const loaded: Array<{ name: string; replaceable?: boolean }> = [];
 	const lifecycle: string[] = [];
+	const startupReach: string[][] = [];
 	let allowlist: string[] = [];
 	const getAllTools = () => [...definitions.values()].filter(({ name }) => allowlist.includes(name));
 	const pi = stubPi({ bindExtensions: async () => { for (const handler of handlers.get("session_start") ?? []) await handler({}, {}); }, extensionRunner: { hasHandlers: () => true, emit: async () => { lifecycle.push("session_shutdown"); } }, dispose: () => { lifecycle.push("dispose"); }, getAllTools, getActiveToolNames: () => getAllTools().filter(({ exposure }) => exposure === "direct").map(({ name }) => name) });
 	Object.assign(pi, {
-		createCodemodeExtension: () => (api: { registerTool(tool: Tool): void }) => api.registerTool({ name: "codemode", exposure: "codemode", reachesTools: () => ["mcp__srv"] }),
+		createCodemodeExtension: () => (api: { registerTool(tool: Tool): void }) => api.registerTool({ name: "codemode", exposure: "codemode", reachesTools: () => codemodeReach }),
 		createMcpExtension: () => (api: { registerTool(tool: Tool): void; on(type: string, handler: Handler): void; getAllTools(): Tool[] }) => {
 			let ready: Promise<void>;
 			api.on("session_start", () => {
@@ -800,7 +822,9 @@ function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add",
 				})();
 			});
 			api.on("tool_call", async (event, ctx) => {
-				assert.ok(api.getAllTools().find(({ name }) => name === event.toolName)?.reachesTools, "MCP must see the host-owned readiness metadata despite the child allowlist");
+				const reach = api.getAllTools().find(({ name }) => name === event.toolName)?.reachesTools;
+				assert.ok(reach, "MCP must see the host-owned readiness metadata despite the child allowlist");
+				startupReach.push(reach());
 				if (ctx.signal?.aborted) return;
 				let onAbort: () => void;
 				try {
@@ -827,7 +851,7 @@ function builtinMcpPi(tools = [["mcp__srv__echo", "srv/echo"], ["mcp__srv__add",
 	} as unknown as PiCodingAgentModule["DefaultResourceLoader"];
 	const createSession = pi.createAgentSession;
 	pi.createAgentSession = ((options: { tools?: string[] }) => { allowlist = options.tools ?? []; return createSession(options); }) as PiCodingAgentModule["createAgentSession"];
-	return { pi, registry, definitions, loaded, lifecycle };
+	return { pi, registry, definitions, loaded, lifecycle, startupReach };
 }
 
 describe("selected built-in MCP tools in a child session", () => {
@@ -839,6 +863,21 @@ describe("selected built-in MCP tools in a child session", () => {
 		assert.deepEqual(mcp.loaded, [{ name: "mcp", replaceable: true }]);
 		assert.deepEqual([...mcp.registry], [["mcp__srv__echo", "direct"], ["mcp__srv__add", "hidden"]]);
 		assert.equal(mcp.definitions.get("codemode")?.exposure, "hidden", "the readiness metadata must not grant codemode");
+	});
+
+	it("probes with server namespaces when Pi's codemode reports no reach", async () => {
+		const tools = [["mcp__test_srv__lookup_mcp_other", "test-srv/lookup_mcp_other"], ["mcp__test_srv__echo", "test-srv/echo"]];
+		const mcp = builtinMcpPi(tools, undefined, []);
+		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => mcp.pi });
+		await factory.create({
+			...stubLaunch,
+			tools: tools.map(([name]) => name!),
+			builtinMcpTools: tools.map(([name, selector]) => ({ name: name!, selector: selector! })),
+		});
+
+		// Pi's substring match would also wait for "other" if given the full name of the lookup tool.
+		assert.deepEqual(mcp.startupReach, [["mcp__test_srv"]]);
+		assert.deepEqual(mcp.definitions.get("codemode")?.reachesTools?.(), []);
 	});
 
 	it("grants a server's tools for its configured name and for its `-`→`_` form", async () => {

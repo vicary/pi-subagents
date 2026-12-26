@@ -16,14 +16,14 @@ interface HcTerminal {
 }
 
 export interface HerdrCoreConnection extends PlacementSockets {
-	client: HerdrRpcClient;
+	client: HerdrRpcClient & Required<Pick<HerdrRpcClient, "subscribeParams">>;
 	parentTerminal: string;
 	/** Commands on a remote Herdr Core machine, over SSH; unset for `local`. */
 	access?: PlacementMachineAccess;
 	close(): Promise<void>;
 }
 
-interface HerdrCoreCandidate {
+export interface HerdrCoreCandidate {
 	terminals: HcTerminal[];
 }
 
@@ -112,11 +112,13 @@ export const herdrCoreHost = {
 			if (!connection.access) throw new Error(`Herdr Core machine '${core.on}' has no SSH access to look up Pi.`);
 			pi = { command: await resolveRemotePi(connection.access, { id: core.on }), args: request.args };
 		} else pi = getPiSpawnCommand(request.args);
+		// Local terminals start in the Core server's environment, not the parent Pi's profile.
+		const agentDir = remote ? undefined : process.env.PI_CODING_AGENT_DIR;
 		// A remote core cannot resolve a local terminal as `parent`; `caller` alone parents the child to this Pi's terminal.
 		const terminal = await connection.client.call<HcTerminal>("terminal.run", {
 			argv: [pi.command, ...pi.args],
 			cwd: core.cwd,
-			env: request.environment ?? {},
+			env: { ...request.environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}) },
 			name: request.name,
 			...(remote ? { on: core.on } : { parent: core.parentTerminal }),
 			caller: core.parentTerminal,
@@ -135,7 +137,6 @@ export const herdrCoreHost = {
 		await connection.client.call("terminal.send", { terminal: identity.terminalId, text, force: true }, options.timeoutMs ?? 20_000);
 	},
 	subscribe(connection, terminalId, listener, onDisconnect) {
-		if (!connection.client.subscribeParams) throw new Error("Herdr Core event subscriptions are unavailable.");
 		return connection.client.subscribeParams({ terminal: terminalId }, listener, onDisconnect, (result) => Boolean(result && typeof result === "object" && Array.isArray((result as { terminals?: unknown }).terminals)));
 	},
 	paneEvent: eventTerminal,
@@ -151,13 +152,8 @@ export class HerdrCorePlacedRunOwner extends PlacedRunOwner<HerdrCoreConnection,
 	override cleanup(): Promise<void> { return super.cleanup(true); }
 	/** A remote owner's machine carries the physical cwd found over SSH, as for a Rex SSH host; `sshAccess` is a test seam. */
 	static async create(machine: HerdrCoreMachineReference, runId: string, options: { sshAccess?: PlacementMachineAccess } = {}): Promise<HerdrCorePlacedRunOwner> {
-		if (!isRemoteCore(machine)) {
-			const access = coreAccess(machine);
-			const runtimeDir = await createPlacedRuntimeDir(access, hashedRuntimeDirName(runId));
-			return new HerdrCorePlacedRunOwner(machine, runId, runtimeDir, connectHerdrCore(machine, access), access);
-		}
 		const access = coreAccess(machine, options.sshAccess);
-		const placed: HerdrCoreRemoteMachineReference = { ...machine, cwd: await resolveRemoteCwd(access, { id: machine.on, cwd: machine.cwd }) };
+		const placed: HerdrCoreMachineReference = isRemoteCore(machine) ? { ...machine, cwd: await resolveRemoteCwd(access, { id: machine.on, cwd: machine.cwd }) } : machine;
 		const runtimeDir = await createPlacedRuntimeDir(access, hashedRuntimeDirName(runId));
 		try { return new HerdrCorePlacedRunOwner(placed, runId, runtimeDir, connectHerdrCore(placed, access), access); }
 		catch (error) { try { removePlacedRuntimeDir(access, runtimeDir); } catch (cleanupError) { throw new AggregateError([error, cleanupError], "Herdr Core owner creation failed and runtime cleanup also failed.", { cause: error }); } throw error; }

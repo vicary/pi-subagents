@@ -4,7 +4,7 @@ Where running subagents show up, how to inspect them, and the files and events t
 
 ## Foreground runs
 
-Foreground runs stream progress in the conversation while they run. They have no default wall-clock deadline unless configured; explicit `timeoutMs`/`maxRuntimeMs` and agent defaults take precedence over the global [`timeoutMs`](configuration.md#timeoutms) setting.
+Foreground runs stream progress in the conversation while they run. They have no default wall-clock deadline unless configured; explicit `timeoutMs` and agent defaults take precedence over the global [`timeoutMs`](configuration.md#timeoutms) setting.
 
 A foreground child is a pi session created inside the parent Pi process, not a second `pi` process. A run timeout, tool timeout, interrupt, or stop aborts the child session and disposes it. Detach keeps the session running inside the parent and publishes the same receipt and completion notification as before.
 
@@ -41,6 +41,8 @@ Run `/subagent-cost` for the parent session's combined parent and child token us
 
 Pi's built-in session totals do not automatically include child usage delivered only by an async completion notification. Those notifications are custom messages, and Pi's public custom-message API does not carry accounted usage. `/subagent-cost` is therefore the supported accounting view for async child usage; do not infer child totals from Pi's footer or `/session` alone. Other extensions can read the same report as data through the in-process RPC `cost` method (see [extension-api.md](extension-api.md#in-process-event-bus-rpc)) instead of scraping the slash output.
 
+On Pi 1.10 and later, `/session` shows subagent spend by model. When a foreground run's result is delivered, and when `subagent_wait` collects an async run's result, pi-subagents records each child's usage in the parent session with Pi's `appendUsage`, under the `provider/model` that ran the child. A later wait on the same run records only what its result adds, such as a final result after a paused one; an unchanged result records nothing again. Only the usage of children with no known `provider/model` stays on the tool result's `usage`, so Pi counts each child once. A foreground run started by a slash command or a prompt-template delegation is recorded the same way. Those results are not tool results, so before this their child usage was missing from `/session`. `details.results`, `totalChildUsage`, progress, usage budgets and `/subagent-cost` still show each child's full usage.
+
 The under-editor async widget gives a short view while work runs. Its expand key follows your Pi keybinding:
 
 ```text
@@ -52,7 +54,9 @@ async subagent worker · background
     Press configured-expand-key for live detail
 ```
 
-An expanded workflow card starts its stats line with the workflow's own state, then lists one row per lane — key, state, agent, model and thinking level, duration, and what the lane is for — and puts that lane's spend, task, error, current tool, recent output, nested subagents and output log under the same row. A lane is never listed twice: a child run that is live in the widget is that lane's detail, not a second card. A finished lane keeps only its row, plus its error or an open gate or warning if it has one; `/subagents-fleet` keeps its full record.
+Every run surface — a chat result row, a chain or parallel child row, a workflow lane, an async widget row, a fleet inspector row — states the same facts in the same order: name, context badge, model and thinking level, state, then `⟳ turns · N tool uses · tokens · duration`. Wording does not change between surfaces: `tool uses` and `token`, with a known context window stated as `18k window · 1.1k spent` and a known context limit as `ctx 84k/200k (42%)`. A surface may know fewer facts; it never reorders or renames the ones it knows, and an expanded view states at least what its compact form states. A turn count a surface presents as a total is a sum of what its lanes report, never the busiest lane's, and it is left out when a lane's count is unusable. On a widget row the model badge is dropped first when the row would not fit, so a long model name never hides the row's state. The compact FleetView roster is the exception: its `↓ 18k window · 1.1k spent` badges mirror Claude Code's own status line, so they keep its wording. The text `subagent_status` returns to the model is not a TUI surface and keeps its own `N turns | N tools | 18k tok` wording, as does FleetView's transcript pane, which shows that text.
+
+An expanded workflow card starts its stats line with the workflow's own state, then lists one row per lane — key, agent, context, model and thinking level, state, turns, tool uses, duration, and what the lane is for — and puts any remaining tokens, task, error, current tool, recent output, nested subagents and output log under the same row. A lane is never listed twice: a child run that is live in the widget is that lane's detail, not a second card, and a row does not repeat a fact its line above already states. A finished lane keeps only its row, plus its error or an open gate or warning if it has one; `/subagents-fleet` keeps its full record.
 
 To inspect one background child in text, use `subagent_status({ id: "...", view: "transcript" })`; add `index` for a specific child in a parallel or chain run.
 
@@ -111,11 +115,11 @@ After you expand it:
 ↑↓/jk select · enter inspect · esc back
 
 > main
-    scout · running         1m 12s · ↓ 2.0k window · 2.8k spent
-    reviewer · running        38s · ↓ 1.1k window · 1.4k spent
+    scout · running · Map the auth flow       1m 12s · ↓ 2.0k window · 2.8k spent
+    reviewer · running · Review the retry fix   38s · ↓ 1.1k window · 1.4k spent
 ```
 
-When the focused editor is empty, press `↓` or `←` to expand the summary into `main` plus active children with agent name, state, elapsed time, and token usage. When providers report usage, `window` is the latest assistant turn's input plus cache-read tokens, while `spent` keeps the cumulative input-plus-output total. Old run artifacts without window data keep the existing token-total label. The compact line counts active current-session work and Herdr project panes. Then use `↑`/`↓` or `j`/`k` to select a child and `Enter` to open the Fleet lobby; press `Enter` or `H` there to open its child-specific inspector through an available Inspect plugin. Printable navigation keys are never intercepted before activation.
+When the focused editor is empty, press `↓` or `←` to expand the summary into `main` plus active children with agent name, state, task, elapsed time, and token usage. A long task is cut short so elapsed time and tokens stay visible. When providers report usage, `window` is the latest assistant turn's input plus cache-read tokens, while `spent` keeps the cumulative input-plus-output total. Old run artifacts without window data keep the existing token-total label. The compact line counts active current-session work and Herdr project panes. Then use `↑`/`↓` or `j`/`k` to select a child and `Enter` to open the Fleet lobby; press `Enter` or `H` there to open its child-specific inspector through an available Inspect plugin. Printable navigation keys are never intercepted before activation.
 
 FleetView and the under-editor async widget are both enabled by default; set `asyncWidget: false` to keep only FleetView. Successful background completions stay quiet so inactive Pi tabs are not marked unread, while failed or paused completions still notify the originating session. Parallel runs show every active child independently. Chains with parallel groups keep their grouped shape in progress and results, so failed or paused agents stay visible next to completed ones. When a child is explicitly allowed to fan out with `tools: subagent` or `allowNestedSubagents: true`, its nested runs appear under that parent child in the main status tree instead of being hidden inside the child session.
 

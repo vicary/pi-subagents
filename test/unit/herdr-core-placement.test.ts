@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import * as net from "node:net";
 import { describe, it } from "node:test";
@@ -9,27 +8,15 @@ import { SocketRpcClient } from "../../src/runs/shared/herdr-connection.ts";
 import { resolveMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
 import type { HerdrRunIdentity } from "../../src/runs/shared/herdr-placed-run.ts";
 import type { HerdrCoreLocalMachineReference } from "../../src/shared/types.ts";
+import { fakeCoreConnection as connection, tempDir } from "../support/herdr-core-fakes.ts";
 
 const machine: HerdrCoreLocalMachineReference = { provider: "herdr-core", id: "local", socket: "/tmp/hc.sock", parentTerminal: "t1", cwd: "/repo" };
-
-function connection(calls: Array<{ method: string; params: Record<string, unknown> }>, terminal: Record<string, unknown> = { address: "t2", parent: "t1", state: "live", labels: { "pi-subagents.run": "run", "pi-subagents.agent": "pi-run" } }): HerdrCoreConnection {
-	return {
-		parentTerminal: machine.parentTerminal,
-		client: {
-			async call(method, params = {}) { calls.push({ method, params }); if (method === "terminal.run" || method === "terminal.get" || method === "terminal.kill") return terminal as never; return {} as never; },
-			async subscribe() { return () => {}; },
-			async subscribeParams(_params, _listener, _lost, accepts) { assert.equal(accepts?.({ terminals: [terminal] }), true); return () => {}; },
-		},
-		async forwardRemoteSocket(socketPath) { return { socketPath, async close() {} }; },
-		async close() {},
-	};
-}
 
 const identity: HerdrRunIdentity = { runId: "run", machineId: "local", target: "t1", session: null, workspaceId: "t2", tabId: "t2", paneId: "t2", terminalId: "t2", agentName: "pi-run", nativeSessionId: "native", cwd: "/repo", runtimeDir: "/tmp/run" };
 
 describe("Herdr Core local placement", { skip: process.platform === "win32" }, () => {
 	it("prefers a confirmed live HC parent over an inherited Rex session", () => {
-		const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-placement-")));
+		const dir = tempDir("hc-placement-");
 		const hc = path.join(dir, "hc");
 		fs.writeFileSync(hc, `#!/bin/sh\nprintf '%s\\n' "$*" > "$FAKE_HC_CALL"\nprintf '{"address":"t1","state":"live"}'\n`, { mode: 0o755 });
 		try {
@@ -41,7 +28,7 @@ describe("Herdr Core local placement", { skip: process.platform === "win32" }, (
 	});
 
 	it("accepts the current hc events.subscribe snapshot before delivering notifications", async () => {
-		const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-events-"))), socket = path.join(dir, "core.sock");
+		const dir = tempDir("hc-events-"), socket = path.join(dir, "core.sock");
 		const server = net.createServer((connection) => { connection.once("data", (chunk) => { const request = JSON.parse(String(chunk).trim()) as { id: string }; connection.write(`${JSON.stringify({ id: request.id, result: { seq: 1, terminals: [] } })}\n`); connection.write(`${JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "status", terminal: "t2", data: { status: { state: "working" } } } })}\n`); }); });
 		await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socket, resolve); });
 		try {
@@ -54,7 +41,7 @@ describe("Herdr Core local placement", { skip: process.platform === "win32" }, (
 	});
 
 	it("fails closed when hc cannot confirm a live parent terminal, without falling back to an inherited Rex session", () => {
-		const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hc-placement-")));
+		const dir = tempDir("hc-placement-");
 		try {
 			const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HC_TERMINAL_ID: "t1", HC_TERMINAL_SOCKET: path.join(dir, "core.sock"), REX_SESSION: "session:inherited", REX_BIN_DIR: path.join(dir, "no-rex") };
 			const failing = path.join(dir, "hc-fail");
@@ -70,6 +57,9 @@ describe("Herdr Core local placement", { skip: process.platform === "win32" }, (
 		const previousPiBinary = process.env.PI_SUBAGENT_PI_BINARY;
 		process.env.PI_SUBAGENT_PI_BINARY = "/opt/pi/bin/pi";
 		t.after(() => { if (previousPiBinary === undefined) delete process.env.PI_SUBAGENT_PI_BINARY; else process.env.PI_SUBAGENT_PI_BINARY = previousPiBinary; });
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		delete process.env.PI_CODING_AGENT_DIR;
+		t.after(() => { if (previousAgentDir !== undefined) process.env.PI_CODING_AGENT_DIR = previousAgentDir; });
 		const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
 		const core = connection(calls);
 		let owned: unknown;
@@ -79,6 +69,17 @@ describe("Herdr Core local placement", { skip: process.platform === "win32" }, (
 		assert.deepEqual(calls[0], { method: "terminal.run", params: { argv: ["/opt/pi/bin/pi", "--no-skills"], cwd: "/repo", env: { PI_SUBAGENTS_HERDR_MODE: "1" }, name: "pi-run", parent: "t1", caller: "t1", no_notify: true, labels: { "pi-subagents.run": "run", "pi-subagents.agent": "pi-run" } } });
 		await herdrCoreHost.prompt(core, identity, "/pi-subagents-bridge request");
 		assert.deepEqual(calls[1], { method: "terminal.send", params: { terminal: "t2", text: "/pi-subagents-bridge request", force: true } });
+	});
+
+	it("passes the parent's explicit Pi agent directory alongside the bridge environment", async (t) => {
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = "/home/operator/.pi/custom-profile";
+		t.after(() => { if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousAgentDir; });
+		const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+		const environment = { PI_SUBAGENTS_HERDR_BRIDGE: "1" };
+		await herdrCoreHost.launch(connection(calls), machine, "run", "/tmp/run", { kind: "pi", name: "pi-run", args: [], environment }, async () => {});
+		assert.deepEqual(calls[0]?.params.env, { PI_SUBAGENTS_HERDR_BRIDGE: "1", PI_CODING_AGENT_DIR: "/home/operator/.pi/custom-profile" });
+		assert.deepEqual(environment, { PI_SUBAGENTS_HERDR_BRIDGE: "1" });
 	});
 
 	it("hashes long run IDs so the Core bridge socket stays within the macOS path limit", async () => {

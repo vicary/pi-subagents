@@ -22,7 +22,7 @@ import {
 	childWatchdogStatus, available, isAsyncAvailable, executeAsyncSingle,
 	executeAsyncChain, ASYNC_DIR, RESULTS_DIR, TEMP_ROOT_DIR, escapeRegExp,
 	createRepo, waitForAsyncResultFile, waitForAsyncState, tempDir, mockPi,
-	readAsyncPayload, waitForMockPiCall, makeAsyncExecutor, createSubagentExecutor,
+	readAsyncPayload, waitForMockPiCall, waitForMockPiRuntime, makeAsyncExecutor, createSubagentExecutor, writePackageSkill,
 } from "../support/async-execution-fixture.ts";
 
 describe("async execution utilities", { skip: !available ? "pi packages not available" : undefined }, () => {
@@ -123,7 +123,7 @@ export default function() {
 		});
 		setChildSessionFactoryModule(factoryPath);
 		t.after(() => setChildSessionFactoryModule(fileURLToPath(new URL("../support/runner-child-session-factory.ts", import.meta.url))));
-		const launched = executeAsyncChain(id, {
+		const launched = await executeAsyncChain(id, {
 			chain: [{ parallel: [{ agent: "worker", task: "A" }, { agent: "worker", task: "B" }] }],
 			agents: [makeAgent("worker")],
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -201,7 +201,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			try {
 				mockPi.onCall({ output: "finite setup completed", writeFiles: [{ path: marker, content: "launched" }] });
 				const connection = once(server, "connection", { signal: AbortSignal.timeout(20_000) });
-				const receipt = executeAsyncChain(id, {
+				const receipt = await executeAsyncChain(id, {
 					chain: [{ agent: "worker", task: "Do work", worktree: true }],
 					agents: [makeAgent("worker")],
 					ctx: { pi: { events: bus }, cwd: repo, currentSessionId: "session-1" },
@@ -324,7 +324,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		fs.mkdirSync(path.join(ASYNC_DIR, id, "status.json"), { recursive: true });
 		mockPi.onCall({ output: "must not run" });
 
-		const result = executeAsyncSingle(id, {
+		const result = await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do not start",
 			agentConfig: makeAgent("worker"),
@@ -348,11 +348,11 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.equal(mockPi.callCount(), 0);
 	});
 
-	it("returns a tool error when an async run uses a missing cwd", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
+	it("returns a tool error when an async run uses a missing cwd", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const id = `async-missing-cwd-${Date.now().toString(36)}`;
 		const missingCwd = path.join(tempDir, "missing-cwd");
 
-		const singleResult = executeAsyncSingle(id, {
+		const singleResult = await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
 			agentConfig: makeAgent("worker"),
@@ -376,7 +376,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.match(singleResult.content[0]?.text ?? "", /cwd does not exist/);
 
 		const chainId = `async-missing-cwd-chain-${Date.now().toString(36)}`;
-		const chainResult = executeAsyncChain(chainId, {
+		const chainResult = await executeAsyncChain(chainId, {
 			chain: [{ agent: "worker", task: "Do work" }],
 			agents: [makeAgent("worker")],
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -399,7 +399,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.match(chainResult.content[0]?.text ?? "", /cwd does not exist/);
 	});
 
-	it("returns a tool error when the async runner process cannot spawn", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
+	it("returns a tool error when the async runner process cannot spawn", { skip: !isAsyncAvailable() ? "jiti not available" : undefined, timeout: 15_000 }, async () => {
 		const originalExecPath = process.execPath;
 		const pathKey = process.platform === "win32" ? "Path" : "PATH";
 		const originalPath = process.env[pathKey];
@@ -407,7 +407,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		process.env[pathKey] = tempDir;
 		try {
 			const id = `async-spawn-fail-${Date.now().toString(36)}`;
-			const result = executeAsyncSingle(id, {
+			const result = await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Do work",
 				agentConfig: makeAgent("worker"),
@@ -427,7 +427,8 @@ setTimeout(() => process.exit(90), 15000).unref();
 
 			assert.equal(result.isError, true);
 			assert.match(result.content[0]?.text ?? "", /Failed to start async run/);
-			assert.match(result.content[0]?.text ?? "", /async runner did not produce a pid/);
+			assert.match(result.content[0]?.text ?? "", /async runner failed to spawn for cwd:/);
+			assert.match(result.content[0]?.text ?? "", /ENOENT|EACCES|EAGAIN/);
 		} finally {
 			process.execPath = originalExecPath;
 			if (originalPath === undefined) {
@@ -438,13 +439,13 @@ setTimeout(() => process.exit(90), 15000).unref();
 		}
 	});
 
-	it("returns a tool error when an async chain cannot write its detached runner config", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
+	it("returns a tool error when an async chain cannot write its detached runner config", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const id = `async-chain-write-fail-${Date.now().toString(36)}`;
 		assert.ok(TEMP_ROOT_DIR, "TEMP_ROOT_DIR should be available for async tests");
 		fs.mkdirSync(TEMP_ROOT_DIR, { recursive: true });
 		fs.mkdirSync(path.join(TEMP_ROOT_DIR, `async-cfg-${id}.json`), { recursive: true });
 
-		const result = executeAsyncChain(id, {
+		const result = await executeAsyncChain(id, {
 			chain: [{ agent: "worker", task: "Do work" }],
 			agents: [makeAgent("worker")],
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
@@ -475,7 +476,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				keepAliveAfterFinalMessageMs: 10000,
 			});
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Do work",
 				agentConfig: makeAgent("worker"),
@@ -513,7 +514,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			});
 
 			const start = Date.now();
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Do work",
 				agentConfig: makeAgent("worker"),
@@ -542,7 +543,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			const callsBefore = mockPi.callCount();
 			mockPi.onCall({ jsonl: [childWatchdogStatus(id, "idle", 1)], structuredOutput: { ok: true } });
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Return data", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -582,7 +583,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				],
 			});
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Return data, then fail", agentConfig: makeAgent("worker"), acceptance: false,
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -619,7 +620,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				],
 			} : { output: "done" });
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Return data", agentConfig: makeAgent("worker"), acceptance: false,
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -646,7 +647,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			});
 
 			const start = Date.now();
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Do work",
 				agentConfig: makeAgent("worker"),
@@ -675,7 +676,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			const id = `async-watchdog-blocker-${Date.now().toString(36)}`;
 			mockPi.onCall({ jsonl: [events.acceptanceReport(), events.watchdogStatusWarning("blocker", "Claims tests passed without running them", { runId: id, agent: "worker", childIndex: 0 })], structuredOutput: { ok: true } });
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Do work",
 				agentConfig: makeAgent("worker"),
@@ -708,7 +709,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			queuedMessageOutput: "after steer",
 		});
 		const id = `async-queued-steer-after-final-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker", task: "Do work", agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -739,7 +740,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 					{ delay: 1400, jsonl: [events.assistantMessage("after continuation")] },
 				],
 			});
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Do work", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -761,7 +762,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 					{ delay: 1400, jsonl: [events.assistantMessage("after continuation")] },
 				],
 			});
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Do work", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -785,7 +786,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const sessionRoot = path.join(tempDir, "sessions");
 
 		const start = Date.now();
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
 			agentConfig: makeAgent("worker"),
@@ -830,7 +831,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 
 		const start = Date.now();
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "scout",
 			task: "Inspect something",
 			agentConfig: makeAgent("scout"),
@@ -876,7 +877,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const id = `async-final-drain-error-${Date.now().toString(36)}`;
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
 			agentConfig: makeAgent("worker"),
@@ -935,7 +936,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		].join("\n");
 		const id = `async-missing-handoff-guard-${Date.now().toString(36)}`;
 		try {
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task,
 				agentConfig: makeAgent("worker"),
@@ -996,7 +997,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		});
 
 		const id = `async-aborted-empty-handoff-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Implement the approved file changes",
 			agentConfig: makeAgent("worker"),
@@ -1050,7 +1051,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const id = `async-compaction-file-only-error-${Date.now().toString(36)}`;
 		const asyncDir = path.join(ASYNC_DIR, id);
 		const outputPath = path.join(tempDir, "missing-oracle-report.md");
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "oracle",
 			task: "Write a report",
 			agentConfig: makeAgent("oracle"),
@@ -1107,7 +1108,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		}), "utf-8");
 
 		const id = `async-imported-partial-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [],
 			attachRoot: { runId: sourceId, asyncDir: sourceDir, resultPath: path.join(RESULTS_DIR, `${sourceId}.json`), index: 0, agent: "worker" },
 			agents: [makeAgent("worker")],
@@ -1155,7 +1156,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 
 		const id = `async-partial-sibling-failure-${Date.now().toString(36)}`;
 		try {
-			executeAsyncChain(id, {
+			await executeAsyncChain(id, {
 				chain: [{
 					parallel: [
 						{ agent: "partial", task: "Write required report" },
@@ -1195,7 +1196,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			{ delay: 2200, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-second", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
 		] });
 		const id = `async-sequential-attention-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker", task: "Run commands", agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -1213,6 +1214,135 @@ setTimeout(() => process.exit(90), 15000).unref();
 		for (const row of attention) assert.doesNotMatch(row.noticeText, /subagent_child_command\(/);
 	});
 
+	it("clears needs_attention once the long-open command that raised it has closed", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		mockPi.onCall({ steps: [
+			{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-slow", toolName: "bash", args: { command: "make" } }] },
+			{ delay: 3000, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-slow", toolName: "bash" }, events.toolResult("bash", "done")] },
+			{ delay: 3000, jsonl: [events.assistantMessage("Done")] },
+		] });
+		const id = `async-attention-clears-${Date.now().toString(36)}`;
+		await executeAsyncSingle(id, {
+			agent: "worker", task: "Build then test", agentConfig: makeAgent("worker"),
+			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+			shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+		});
+		await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "needs_attention");
+		// The command closed and the child is still working: the notice no longer describes the run.
+		const cleared = await waitForAsyncState(id, (status) => status.state === "running" && status.steps?.[0]?.activityState === undefined);
+		assert.equal(cleared.activityState, undefined);
+		const result = await readAsyncPayload(id);
+		assert.equal(result.success, true);
+	});
+
+	it("shows a child that was already long-running as long-running again once the command that raised attention closes", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		mockPi.onCall({ steps: [
+			{ jsonl: [events.toolStart("read", { path: "a.ts" }), events.toolEnd("read"), events.toolResult("read", "ok")] },
+			// The run crosses the long-running threshold before the command opens.
+			{ delay: 2000, jsonl: [{ type: "tool_execution_start", toolCallId: "bash-slow", toolName: "bash", args: { command: "make" } }] },
+			{ delay: 3000, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-slow", toolName: "bash" }, events.toolResult("bash", "done")] },
+			{ delay: 3000, jsonl: [events.assistantMessage("Done")] },
+		] });
+		const id = `async-attention-restores-long-running-${Date.now().toString(36)}`;
+		await executeAsyncSingle(id, {
+			agent: "worker", task: "Build then test", agentConfig: makeAgent("worker"),
+			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+			shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+		});
+		await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "active_long_running");
+		await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "needs_attention");
+		const cleared = await waitForAsyncState(id, (status) => status.state === "running" && status.steps?.[0]?.activityState !== "needs_attention");
+		assert.equal(cleared.steps?.[0]?.activityState, "active_long_running");
+		await readAsyncPayload(id);
+	});
+
+	it("keeps needs_attention that a supervisor request or repeated failures raised while the long-open command was showing", { timeout: 40_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const failedEdit = [events.toolStart("edit", { path: "a.ts" }), events.toolEnd("edit"), events.toolResult("edit", "No exact match found for a.ts", true)];
+		const overlaps = {
+			supervisor: [{ type: "tool_execution_start", toolCallId: "decision", toolName: "contact_supervisor", args: { reason: "need_decision", message: "Choose" } }],
+			failures: [...failedEdit, ...failedEdit, ...failedEdit],
+		};
+		for (const [name, overlap] of Object.entries(overlaps)) {
+			const id = `async-attention-overlap-${name}-${Date.now().toString(36)}`;
+			const noticed = path.join(tempDir, `${id}.noticed`);
+			const release = path.join(tempDir, `${id}.release`);
+			mockPi.onCall({ steps: [
+				{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-slow", toolName: "bash", args: { command: "make" } }] },
+				{ waitForPath: noticed, jsonl: [...overlap, { type: "tool_execution_end", toolCallId: "bash-slow", toolName: "bash" }, events.toolResult("bash", "done")] },
+				{ waitForPath: release, jsonl: [events.assistantMessage("Done")] },
+			] });
+			await executeAsyncSingle(id, {
+				agent: "worker", task: "Build", agentConfig: makeAgent("worker"),
+				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+				shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+				controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+			});
+			try {
+				await waitForAsyncState(id, (status) => status.steps?.[0]?.activityState === "needs_attention");
+				fs.writeFileSync(noticed, "");
+				await waitForAsyncState(id, (status) => status.steps?.[0]?.recentTools?.some((tool) => tool.tool === "bash") === true);
+				// Let the 1 s activity tick run after the command closed.
+				await new Promise((resolve) => setTimeout(resolve, 2_500));
+				const status = await waitForAsyncState(id, () => true);
+				assert.equal(status.steps?.[0]?.activityState, "needs_attention", name);
+			} finally {
+				fs.writeFileSync(release, "");
+				await waitForAsyncResultFile(id);
+			}
+		}
+	});
+
+	it("keeps needs_attention raised before a long-open command, and while another noticed command is still open", { timeout: 40_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const failedEdit = [events.toolStart("edit", { path: "a.ts" }), events.toolEnd("edit"), events.toolResult("edit", "No exact match found for a.ts", true)];
+		const open = (toolCallId: string) => ({ type: "tool_execution_start", toolCallId, toolName: "bash", args: { command: toolCallId } });
+		const close = (toolCallId: string) => [{ type: "tool_execution_end", toolCallId, toolName: "bash" }, events.toolResult("bash", "done")];
+		const cases = {
+			// Repeated failures raise attention first; a later long-open command must not take it over.
+			"failures first": { start: [...failedEdit, ...failedEdit, ...failedEdit, open("bash-slow")], notices: 1, closeOne: close("bash-slow"), closeRest: [] },
+			// Two noticed commands: closing the last-noticed one leaves the other open.
+			"two commands": { start: [open("bash-first"), open("bash-second")], notices: 2, closeOne: close("bash-second"), closeRest: close("bash-first") },
+		};
+		for (const [name, c] of Object.entries(cases)) {
+			const id = `async-attention-kept-${name.replace(" ", "-")}-${Date.now().toString(36)}`;
+			const noticed = path.join(tempDir, `${id}.noticed`);
+			const release = path.join(tempDir, `${id}.release`);
+			mockPi.onCall({ steps: [
+				{ jsonl: c.start },
+				{ waitForPath: noticed, jsonl: c.closeOne },
+				{ waitForPath: release, jsonl: [...c.closeRest, events.assistantMessage("Done")] },
+			] });
+			await executeAsyncSingle(id, {
+				agent: "worker", task: "Build", agentConfig: makeAgent("worker"),
+				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+				shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+				controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 500, failedToolAttemptsBeforeAttention: 3, notifyOn: ["needs_attention"], notifyChannels: ["event", "async"] },
+			});
+			try {
+				const eventsFile = path.join(ASYNC_DIR, id, "events.jsonl");
+				const noticeCount = () => fs.existsSync(eventsFile)
+					? fs.readFileSync(eventsFile, "utf8").trim().split("\n").filter((line) => line.includes("tool_open_threshold")).length
+					: 0;
+				for (let waited = 0; noticeCount() < c.notices; waited += 100) {
+					assert.ok(waited < 15_000, `${name}: expected ${c.notices} open-tool notices`);
+					await new Promise((resolve) => setTimeout(resolve, 100));
+				}
+				fs.writeFileSync(noticed, "");
+				// Let the 1 s activity tick run after the command closed.
+				await new Promise((resolve) => setTimeout(resolve, 2_500));
+				const status = await waitForAsyncState(id, () => true);
+				assert.equal(status.steps?.[0]?.activityState, "needs_attention", name);
+			} finally {
+				fs.writeFileSync(release, "");
+				await waitForAsyncResultFile(id);
+			}
+		}
+	});
+
 	it("checks in on a background run with no deadline instead of stopping it, and not on a run with a deadline", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		for (const timeoutMs of [undefined, 60_000]) {
 			mockPi.onCall({ steps: [
@@ -1220,7 +1350,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 				{ delay: 3_500, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-long", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
 			] });
 			const id = `async-check-in-${timeoutMs ?? "none"}-${Date.now().toString(36)}`;
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker", task: "Long work", agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -1246,7 +1376,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		mockPi.onCall({ delay: 2_500, output: "appended done" });
 		const id = `async-check-in-append-${Date.now().toString(36)}`;
 		const agents = [makeAgent("first"), makeAgent("appended")];
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [{ agent: "first", task: "Start" }],
 			agents,
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-123", interactive: true },
@@ -1270,7 +1400,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		mockPi.onCall({ output: "review-b", structuredOutput: { ok: "b" } });
 		mockPi.onCall({ delay: 2_500, output: "used reviews" });
 		const id = `async-check-in-dynamic-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
+		await executeAsyncChain(id, {
 			chain: [
 				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
 				{
@@ -1305,7 +1435,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const eventsPath = path.join(asyncDir, "events.jsonl");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "scout",
 			task: "Investigate behavior",
 			agentConfig: makeAgent("scout"),
@@ -1373,7 +1503,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const asyncDir = path.join(ASYNC_DIR, id);
 		const eventsPath = path.join(asyncDir, "events.jsonl");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Run the command",
 			agentConfig: makeAgent("worker"),
@@ -1436,7 +1566,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const eventsPath = path.join(asyncDir, "events.jsonl");
 		const statusPath = path.join(asyncDir, "status.json");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Run the command",
 			agentConfig: makeAgent("worker"),
@@ -1496,7 +1626,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		] });
 		const eventsPath = path.join(ASYNC_DIR, id, "events.jsonl");
 		const statusPath = path.join(ASYNC_DIR, id, "status.json");
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker", task: "Run the command", agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
@@ -1544,7 +1674,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const eventsPath = path.join(asyncDir, "events.jsonl");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 		const statusPath = path.join(asyncDir, "status.json");
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Ask the supervisor for a blocking decision",
 			agentConfig: makeAgent("worker"),
@@ -1645,7 +1775,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const eventsPath = path.join(asyncDir, "events.jsonl");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Implement the approved fixes",
 			agentConfig: makeAgent("worker"),
@@ -1721,7 +1851,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const id = `async-parallel-failure-${Date.now().toString(36)}`;
 		const eventsPath = path.join(ASYNC_DIR, id, "events.jsonl");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Edit both files",
 			agentConfig: makeAgent("worker"),
@@ -1774,7 +1904,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const id = `async-tool-budget-blocked-${Date.now().toString(36)}`;
 		const statusPath = path.join(ASYNC_DIR, id, "status.json");
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Run echo three times",
 			agentConfig: makeAgent("worker"),
@@ -1836,7 +1966,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			const asyncDir = path.join(ASYNC_DIR, id);
 			const sessionRoot = path.join(tempDir, "sessions");
 
-			executeAsyncSingle(id, {
+			await executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Stream noisy diagnostics",
 				agentConfig: makeAgent("worker"),
@@ -1887,7 +2017,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		const resultPath = path.join(RESULTS_DIR, `${id}.json`);
 		const sessionRoot = path.join(tempDir, "sessions");
 
-		executeAsyncSingle(id, {
+		await executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Stream detailed progress",
 			agentConfig: makeAgent("worker"),
@@ -2245,6 +2375,87 @@ setInterval(() => {}, 1000);
 		assert.equal((await readAsyncPayload(resumed.details.asyncId!)).success, true);
 		assert.equal(fs.existsSync(argvLog), false);
 		assert.equal((readJson(path.join(ASYNC_DIR, resumed.details.asyncId!, "status.json")) as { launcher?: unknown }).launcher, undefined);
+	});
+
+	it("resumes a background child with the Fast setting the resume asks for, and keeps it on later resumes", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const executor = makeAsyncExecutor([makeAgent("tiered", { fast: true })]);
+		const ctx = forkCtx("fast-resume");
+		mockPi.onCall({ output: "first run" });
+		let id = await launchAndFinish(executor, ctx, "tiered");
+		assert.equal((await waitForMockPiRuntime(mockPi, 0)).fast, true);
+		// The agent file defaults to Fast, so a resume without `fast` after `fast: false` must not fall back to it.
+		const steps: Array<[boolean | undefined, boolean]> = [[false, false], [undefined, false], [true, true], [undefined, true]];
+		for (const [index, [fast, expected]] of steps.entries()) {
+			mockPi.onCall({ output: `resume ${index}` });
+			const resumed = await executor.execute(`fast-resume-${index}`, { action: "resume", id, message: "Continue", acceptance: false, ...(fast !== undefined ? { fast } : {}) }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { asyncId?: string } };
+			assert.equal(resumed.isError, undefined, resumed.content[0]?.text);
+			id = resumed.details.asyncId!;
+			assert.equal((await readAsyncPayload(id)).success, true);
+			assert.equal((await waitForMockPiRuntime(mockPi, index + 1)).fast, expected, `resume ${index} with fast=${fast}`);
+		}
+	});
+
+	it("resumes a background child with the skill, usage budget, artifacts and share settings the resume asks for", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		writePackageSkill(tempDir, "resume-skill");
+		const executor = makeAsyncExecutor([makeAgent("plain")]);
+		const ctx = forkCtx("resume-options");
+		mockPi.onCall({ output: "first run" });
+		const sourceId = await launchAndFinish(executor, ctx, "plain");
+		// Written in, not launched, so no test run uploads a session.
+		const sourceDescriptor = recoveryDescriptorPath(ASYNC_DIR, sourceId);
+		fs.writeFileSync(sourceDescriptor, JSON.stringify({ ...readJson(sourceDescriptor), share: true }));
+		mockPi.onCall({ output: "resumed run" });
+		const resumed = await executor.execute("resume-options", {
+			action: "resume", id: sourceId, message: "Continue", acceptance: false,
+			skill: ["resume-skill"], usageBudget: { tokens: { hard: 1_000_000 } }, artifacts: false, share: false,
+		}, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { asyncId?: string; usageBudget?: { exhausted?: boolean } } };
+		assert.equal(resumed.isError, undefined, resumed.content[0]?.text);
+		assert.equal(resumed.details.usageBudget?.exhausted, false);
+		const id = resumed.details.asyncId!;
+		assert.equal((await readAsyncPayload(id)).success, true);
+		assert.deepEqual((readJson(path.join(ASYNC_DIR, id, "status.json")) as AsyncStatusPayload).steps?.[0]?.skills, ["resume-skill"]);
+		const revived = readJson(recoveryDescriptorPath(ASYNC_DIR, id)) as { share?: boolean; artifactConfig?: { enabled?: boolean } };
+		assert.equal(revived.share, false);
+		assert.equal(revived.artifactConfig?.enabled, false);
+
+		// A later resume that names no budget keeps the one the previous resume set, as the tool budget does.
+		mockPi.onCall({ output: "resumed again" });
+		const again = await executor.execute("resume-options-again", { action: "resume", id, message: "Continue", acceptance: false }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { asyncId?: string; usageBudget?: { tokens?: { hard?: number } } } };
+		assert.equal(again.isError, undefined, again.content[0]?.text);
+		assert.equal(again.details.usageBudget?.tokens?.hard, 1_000_000);
+		assert.equal((await readAsyncPayload(again.details.asyncId!)).success, true);
+	});
+
+	it("refuses a resume with async false, a context other than the run's own, or an invalid usage budget, before anything launches", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const executor = makeAsyncExecutor([makeAgent("plain")]);
+		const ctx = forkCtx("resume-refusals");
+		mockPi.onCall({ output: "first run" });
+		const sourceId = await launchAndFinish(executor, ctx, "plain");
+		const refusals: Array<[Record<string, unknown>, RegExp]> = [
+			[{ async: false }, /always continues a run in the background and does not accept async: false/],
+			[{ context: "fresh" }, /continues its own conversation, which started with context 'fork'/],
+			// "profile" is the agent's default context, "fresh" for an agent that names none.
+			[{ context: "profile" }, /Cannot resume with context 'profile': .* started with context 'fork'/],
+			[{ usageBudget: { tokens: { soft: 5 } } }, /^Cannot resume: usageBudget/],
+		];
+		for (const [index, [options, expected]] of refusals.entries()) {
+			const result = await executor.execute(`resume-refusal-${index}`, { action: "resume", id: sourceId, message: "Continue", acceptance: false, ...options }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }> };
+			assert.equal(result.isError, true, JSON.stringify(options));
+			assert.match(result.content[0]?.text ?? "", expected);
+		}
+		assert.equal(mockPi.callCount(), 1);
+	});
+
+	it("refuses a resume with a context other than the one a run launched with async false started with", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const executor = makeAsyncExecutor([makeAgent("plain")]);
+		const ctx = forkCtx("foreground-context");
+		mockPi.onCall({ output: "first run" });
+		const first = await executor.execute("foreground-context-launch", { agent: "plain", task: "Do work", async: false, context: "fork", acceptance: false }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { runId?: string } };
+		assert.equal(first.isError, undefined, first.content[0]?.text);
+		const refused = await executor.execute("foreground-context-resume", { action: "resume", id: first.details.runId!, message: "Continue", acceptance: false, context: "fresh" }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }> };
+		assert.equal(refused.isError, true);
+		assert.match(refused.content[0]?.text ?? "", /continues its own conversation, which started with context 'fork'/);
+		assert.equal(mockPi.callCount(), 1);
 	});
 
 	it("revives a launcher workflow child through its workflow run under the agent's launcher", { timeout: 30_000, skip: !isAsyncAvailable() || process.platform === "win32" ? "requires jiti and a POSIX wrapper" : undefined }, async () => {

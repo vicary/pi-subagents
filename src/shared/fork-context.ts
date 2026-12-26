@@ -26,6 +26,7 @@ interface BranchSessionEntry {
 	message?: {
 		role?: string;
 		content?: unknown;
+		toolCallId?: string;
 		provider?: string;
 		api?: string;
 		model?: string;
@@ -51,7 +52,9 @@ interface ForkContextResolverOptions {
 	pruneSession?: (sessionFile: string) => Promise<void>;
 	/** Run id that names this launch's fork directory, read when the first fork is created. */
 	runDirName: () => string;
-	/** Optional per-child branch directory; preserves the parent-derived layout when omitted. */
+	/** Directory that holds the per-run fork directories, read when the first fork is created. Defaults to a `forks` directory derived from the parent session file. */
+	forksDir?: () => string | undefined;
+	/** Optional per-child directory override. */
 	sessionDirForIndex?: (index?: number) => string;
 }
 
@@ -138,6 +141,32 @@ function sanitizeUnsafeThinkingBlocks(entries: BranchSessionEntry[], rewritten: 
 	return sanitized;
 }
 
+// The parent's leaf is normally its in-flight `subagent` tool call, so a fork can inherit an
+// assistant message whose tool calls have no results. Anthropic rejects that transcript, and no
+// provider can answer a call the parent is still running, so the fork ends at the last fully
+// answered assistant message. Notices, labels and usage entries can land between that message and
+// its results; they chain from it, so they go with it. Parallel calls can leave a partial result
+// there too, and that goes with the message because a result needs its assistant entry immediately
+// before it.
+function dropUnansweredTrailingToolCalls(entries: BranchSessionEntry[]): boolean {
+	const answered = new Set<string>();
+	for (let index = entries.length - 1; index >= 0; index--) {
+		const entry = entries[index]!;
+		if (entry.type !== "message") continue;
+		if (entry.message?.role === "toolResult") {
+			if (entry.message.toolCallId) answered.add(entry.message.toolCallId);
+			continue;
+		}
+		if (entry.message?.role !== "assistant" || !Array.isArray(entry.message.content)) return false;
+		const callIds = entry.message.content.flatMap((block) => block !== null && typeof block === "object" && "type" in block && block.type === "toolCall" && "id" in block && typeof block.id === "string" ? [block.id] : []);
+		if (callIds.every((id) => answered.has(id))) return false;
+		entries.splice(index);
+		dropUnansweredTrailingToolCalls(entries);
+		return true;
+	}
+	return false;
+}
+
 function readSessionEntries(sessionFile: string): BranchSessionEntry[] {
 	const lines = fs.readFileSync(sessionFile, "utf-8").split("\n").filter((line) => line.trim().length > 0);
 	return lines.map((line, index) => {
@@ -178,10 +207,9 @@ export function createForkContextResolver(
 	// The default keeps fork files out of the parent's top-level session directory.
 	// Pi's recent-session discovery (`pi -c` → findMostRecentSession) is
 	// non-recursive and picks the largest-mtime *.jsonl in that directory, so
-	// a still-running forked subagent must not become that session. Callers that
-	// already selected an isolated per-child root use it instead; the official
-	// parentSession header still records the branch relationship.
-	const defaultForksDir = path.join(
+	// a still-running forked subagent must not become that session. A configured
+	// isolated root is used when supplied; otherwise derive one from the parent.
+	const derivedForksDir = path.join(
 		path.dirname(parentSessionFile),
 		path.basename(parentSessionFile, ".jsonl"),
 		"forks",
@@ -198,7 +226,7 @@ export function createForkContextResolver(
 				throw new Error(`Parent session file does not exist: ${parentSessionFile}. Pi has not persisted enough history to fork yet.`);
 			}
 			// Nested resume accepts a session file only under a directory named by the run's id.
-			const sessionDir = options.sessionDirForIndex?.(index) ?? path.join(defaultForksDir, options.runDirName());
+			const sessionDir = options.sessionDirForIndex?.(index) ?? path.join(options.forksDir?.() ?? derivedForksDir, options.runDirName());
 			const sourceManager = openSession(parentSessionFile, sessionDir);
 			const sessionFile = sourceManager.createBranchedSession(leafId);
 			if (!sessionFile) {
@@ -211,11 +239,14 @@ export function createForkContextResolver(
 					throw new Error(`Session manager returned a forked session file that does not exist and cannot be persisted by fallback: ${sessionFile}`);
 				}
 				sanitizeUnsafeThinkingBlocks(entries, Boolean(options.pruneSession));
+				dropUnansweredTrailingToolCalls(entries);
 				fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
 				fs.writeFileSync(sessionFile, `${[header, ...entries].map((entry) => JSON.stringify(entry)).join("\n")}\n`, "utf-8");
 			} else {
 				const entries = readSessionEntries(sessionFile);
-				if (sanitizeUnsafeThinkingBlocks(entries, Boolean(options.pruneSession))) {
+				const sanitizedThinking = sanitizeUnsafeThinkingBlocks(entries, Boolean(options.pruneSession));
+				const droppedTail = dropUnansweredTrailingToolCalls(entries);
+				if (sanitizedThinking || droppedTail) {
 					fs.writeFileSync(sessionFile, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`, "utf-8");
 				}
 			}

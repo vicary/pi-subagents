@@ -19,8 +19,10 @@ const MAX_CLAIM_ROUNDS = 8;
  * is superseded by creating the next generation, so a takeover never moves a file another taker
  * may have just created. An owner whose launch did not start renames its own claim to
  * `resumed-by.<n>.json.released-<uuid>`; a released top means no claim, and the next taker creates
- * n+1, so claims below it are never judged again. Only the owner launches; once the claimed new
- * run's status.json exists the claim is permanent.
+ * n+1, so claims below it are never judged again. The release frees the path of generation n, so a
+ * taker that judged an older snapshot can still create n there: a claim counts only while it is the
+ * top and no released file has its generation. Only the owner launches; once the claimed new run's
+ * status.json exists the claim is permanent.
  */
 interface WorkflowResumeClaim extends RecordedPid {
 	version: 1;
@@ -94,8 +96,9 @@ function readTopClaim(asyncDir: string, retries = 3): TopClaim {
 	} catch (error) {
 		return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "open", generation: 0 } : { kind: "unreadable" };
 	}
-	// A live file and a released one with the same n: the live one was created after the release.
-	if (releasedGeneration > generation || generation === 0) return { kind: "open", generation: Math.max(releasedGeneration, generation) };
+	// A live file and a released one with the same n: the live one was created after the release by a
+	// taker that judged an older top, so it gives its file back and generation n stays released.
+	if (releasedGeneration >= generation) return { kind: "open", generation: releasedGeneration };
 	const filePath = claimFilePath(asyncDir, generation);
 	let text: string;
 	try {
@@ -132,13 +135,21 @@ function claimantLiveness(filePath: string, claim: WorkflowResumeClaim, liveness
 	return liveness ? liveness(claim) : checkRecordedPidLiveness(claim);
 }
 
+function inspectClaim(asyncDir: string, top: Extract<TopClaim, { kind: "claim" }>, liveness?: ClaimLiveness): WorkflowResumeClaimState {
+	const { newRunId, pid } = top.claim;
+	if (resumedRunStarted(asyncDir, newRunId)) return { kind: "resumed", newRunId };
+	if (claimantLiveness(top.filePath, top.claim, liveness) !== "dead") return { kind: "busy", pid, newRunId };
+	// The claimant may have written the first status and exited since the first check.
+	// Only a dead claimant with no started run leaves the source available again.
+	return resumedRunStarted(asyncDir, newRunId) ? { kind: "resumed", newRunId } : { kind: "none" };
+}
+
 /** Read-only view for reuse readers and auto-resume: a dead, corrupt, or missing claim blocks nothing. */
 export function workflowResumeClaimState(asyncDir: string, options: { liveness?: ClaimLiveness } = {}): WorkflowResumeClaimState {
 	const top = readTopClaim(asyncDir);
 	if (top.kind === "unreadable") return { kind: "unreadable" };
 	if (top.kind !== "claim") return { kind: "none" };
-	if (resumedRunStarted(asyncDir, top.claim.newRunId)) return { kind: "resumed", newRunId: top.claim.newRunId };
-	return claimantLiveness(top.filePath, top.claim, options.liveness) === "dead" ? { kind: "none" } : { kind: "busy", pid: top.claim.pid, newRunId: top.claim.newRunId };
+	return inspectClaim(asyncDir, top, options.liveness);
 }
 
 /** Creates the claim file only if none exists, with its whole body in place at once. */
@@ -178,15 +189,22 @@ export function claimWorkflowResume(asyncDir: string, input: { newRunId: string;
 				heldClaims.add(top.filePath);
 				return { kind: "owner" };
 			}
-			if (resumedRunStarted(asyncDir, top.claim.newRunId)) return { kind: "resumed", newRunId: top.claim.newRunId };
-			if (claimantLiveness(top.filePath, top.claim, input.liveness) !== "dead") return { kind: "busy", pid: top.claim.pid };
+			const state = inspectClaim(asyncDir, top, input.liveness);
+			if (state.kind === "busy") return { kind: "busy", pid: state.pid };
+			if (state.kind !== "none") return state;
 		}
 		const filePath = claimFilePath(asyncDir, top.generation + 1);
 		if (createClaimFile(filePath, claim)) {
-			heldClaims.add(filePath);
-			return { kind: "owner" };
+			// The top may have moved since it was read: another taker can have claimed this generation,
+			// released it and claimed above it, leaving this path free for the create.
+			const after = readTopClaim(asyncDir);
+			if (after.kind === "claim" && after.filePath === filePath) {
+				heldClaims.add(filePath);
+				return { kind: "owner" };
+			}
+			fs.renameSync(filePath, `${filePath}.released-${randomUUID()}`);
 		}
-		// Another taker created that generation first: decide again from its claim.
+		// Another taker created or moved past that generation first: decide again from the current top.
 	}
 	// Every round lost to another taker; fail closed with whatever claim is there now.
 	const top = readTopClaim(asyncDir);
@@ -197,7 +215,6 @@ export function claimWorkflowResume(asyncDir: string, input: { newRunId: string;
 export function releaseWorkflowResumeClaim(asyncDir: string, newRunId: string): void {
 	const top = readTopClaim(asyncDir);
 	if (top.kind !== "claim" || top.claim.newRunId !== newRunId || top.claim.pid !== process.pid) return;
-	// The only rename in the protocol: the owner moves its own claim aside.
 	try {
 		fs.renameSync(top.filePath, `${top.filePath}.released-${randomUUID()}`);
 	} catch (error) {

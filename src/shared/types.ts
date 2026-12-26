@@ -896,10 +896,13 @@ export interface SteeringRecoveryDescriptor {
 	absoluteDeadlineAt?: number;
 	initialToolBudget?: ResolvedToolBudget;
 	maxSubagentDepth: number;
+	usageBudget?: UsageBudgetConfig;
 	maxOutput?: MaxOutputConfig;
 	capabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	launchResolvedExtensions?: LaunchResolvedChildExtensions;
 	share: boolean;
+	/** Where this run's own children are recorded: its launch's first, then those of the runs it continues. */
+	nestedChildScopes?: NestedChildScope[];
 	sessionDir?: string;
 	artifactsDir?: string;
 	artifactConfig?: ArtifactConfig;
@@ -1430,28 +1433,6 @@ export interface WaitCompletion {
 	workflowChildren?: WorkflowChildSummary;
 }
 
-export interface AgentCapabilitiesSnapshot {
-	agents: AgentCapabilityRow[];
-	restrictedCount: number;
-	capabilityCeilingSources?: string[];
-}
-
-export interface AgentCapabilityRow {
-	name: string;
-	description: string;
-	source: "builtin" | "package" | "user" | "project" | "runtime";
-	executable: boolean;
-	restrictionSources?: string[];
-	aliases?: string[];
-	runner: { type: "pi" } | { type: "external-cli"; adapter?: string; command: string; machine?: string; available: boolean; unavailableReason?: string; capabilities: ExternalCliCapabilities } | { type: "external-job"; provider: string; available?: boolean; capabilities: ExternalJobRunnerStatus["capabilities"] };
-	tools: { ambient: boolean; names: string[]; excludeTools?: string[]; mcpDirectTools: string[]; mutationTools?: string[] };
-	model?: { value?: string; thinking?: string | false; unavailable?: true };
-	execution?: { defaultAsync?: boolean; timeoutMs?: number };
-	acceptance?: { policy?: AcceptanceInput; role?: AcceptanceRole };
-	output?: { path?: string; mode?: OutputMode };
-	extensions?: { names?: string[]; subagentOnly?: string[]; skills?: string[] };
-}
-
 export interface Details {
 	commands?: import("../runs/shared/child-commands.ts").ChildCommandSnapshot[];
 	mode: SubagentResultMode | "management";
@@ -1461,7 +1442,11 @@ export interface Details {
 	toolCallId?: string;
 	/** Run-level context summary. "mixed" when children resolved to different modes. */
 	context?: "fresh" | "fork" | "mixed";
+	/** Folder holding this launch's fork copies when a configured session directory placed them; unset when they sit next to the parent session. */
+	forkSessionsDir?: string;
 	results: SingleResult[];
+	/** A background launch passed its checks but its run could not be created or its runner could not start, so nothing ran; not set when the call's input was refused. */
+	startFailed?: boolean;
 	workflowChildren?: WorkflowChildSummary;
 	workflowTerminalProof?: WorkflowTerminalProof;
 	completions?: WaitCompletion[];
@@ -1514,7 +1499,6 @@ export interface Details {
 	runFanoutBudget?: RunFanoutBudgetSnapshot;
 	runFanoutRejection?: RunFanoutRejection;
 	activeAsyncCapacity?: ActiveAsyncCapacitySnapshot;
-	agentCapabilities?: AgentCapabilitiesSnapshot;
 	capabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	capabilityAudit?: SubagentCapabilityAudit;
 	parallelHandoff?: ParallelHandoffReference;
@@ -1726,6 +1710,12 @@ export interface NestedRouteInfo {
 	eventSink: string;
 	controlInbox: string;
 	capabilityToken: string;
+}
+
+/** A nested route and the parent run id that one run's children carry on it. */
+export interface NestedChildScope {
+	route: NestedRouteInfo;
+	parentRunId: string;
 }
 
 export interface AsyncStartedEvent {
@@ -2052,6 +2042,8 @@ export interface AsyncStatus {
 		label?: string;
 		workflowKey?: string;
 		lane?: WorkflowLaneMetadata;
+		/** A workflow child's explicit cwd, recorded at launch so an indexed revive starts there instead of the workflow cwd. */
+		cwd?: string;
 		/** Worktree path copied at setup; the handoff stays authoritative for the cwd. */
 		worktreePath?: string;
 		/** Display-only branch copied at launch; handoff remains authoritative. */
@@ -2105,6 +2097,8 @@ export interface AsyncStatus {
 		model?: string;
 		/** Model the child was launched on, recorded when its replies reported a different `model`; revival uses it. */
 		launchModel?: string;
+		/** Original level when a reply changed the displayed thinking. Null means the launch left it unset. */
+		launchThinking?: string | null;
 		/** Provider and model recorded on this child's latest own live assistant reply; never the requested model. */
 		resolvedModel?: { provider: string; model: string };
 		thinking?: string;
@@ -2297,6 +2291,8 @@ export interface ForegroundChildControl {
 	updatedAt: number;
 	currentActivityState?: ActivityState;
 	lastActivityAt?: number;
+	/** The child's latest progress report, from its `contact_supervisor` progress updates. */
+	progressText?: string;
 	currentTool?: string;
 	currentToolStartedAt?: number;
 	currentPath?: string;
@@ -2346,6 +2342,7 @@ export interface ForegroundRunControl {
 	description?: string;
 	currentActivityState?: ActivityState;
 	lastActivityAt?: number;
+	progressText?: string;
 	currentTool?: string;
 	currentToolStartedAt?: number;
 	currentPath?: string;
@@ -2733,7 +2730,8 @@ export interface ScheduledRunsConfig {
 export type FleetViewPlacement = "aboveEditor" | "belowEditor";
 export type AsyncWidgetLayout = "adaptive" | "rows";
 export type FastServiceTier = "priority" | "ultrafast";
-export type SessionSwitchAnswer = "take" | "leave" | "stay";
+export const SESSION_SWITCH_ANSWERS = ["take", "leave", "stay"] as const;
+export type SessionSwitchAnswer = typeof SESSION_SWITCH_ANSWERS[number];
 
 export const FLEET_KEYBINDING_ACTIONS = [
 	"close",

@@ -244,6 +244,16 @@ test("selected host SDK missing entry, blocked export and import errors never lo
 	assert.throws(() => getPiSpawnCommand([], { platform: "linux" }), /no runnable CLI script/);
 });
 
+test("an invalid host exports manifest is reported as unavailable instead of throwing past preflight", async (t) => {
+	const { tmp, pi } = fixture(t);
+	writePeers(pi);
+	fs.writeFileSync(path.join(pi, "package.json"), JSON.stringify({ name: PI_CODING_AGENT_PACKAGE, exports: false }));
+	const { result, calls } = await captureBackground(t, tmp);
+	assert.equal(result.isError, true);
+	assert.match(result.content[0]!.text, /Cannot use 'in' operator/);
+	assert.equal(calls.length, 0, "invalid host manifest must fail before spawn");
+});
+
 test("a host root removed after load is reported as gone, not as missing its peers", async (t) => {
 	const { tmp, pi } = fixture(t);
 	const override = path.join(tmp, "override");
@@ -301,4 +311,25 @@ test("a Pi-owned entry reached through a directory junction still outranks a bro
 	assert.equal(resolveHostPiPackageRoot(), pi);
 	assert.equal((await loadHostPiCodingAgent() as { owner?: string }).owner, "host");
 	assert.equal(getPiSpawnCommand([]).args[0], path.join(pi, "cli.mjs"));
+});
+
+test("a background launch loaded after an upgrade removed the install Pi started from names the missing path and says to restart Pi", async (t) => {
+	const { tmp } = fixture(t);
+	const started = path.join(tmp, "Cellar", "pi-coding-agent", "1.7.0", "libexec", "bin", "pi");
+	// The extension's own SDK copy would otherwise be selected; the reporter's install had none.
+	const fsModule = createRequire(import.meta.url)("node:fs") as typeof fs;
+	const extensionManifest = path.join(resolveInstalledPiPackageRoot()!, "package.json");
+	const realExists = fsModule.existsSync;
+	const hide = t.mock.method(fsModule, "existsSync", (file: fs.PathLike) => String(file) !== extensionManifest && realExists(file));
+	process.argv[1] = started;
+	try {
+		const { result, calls } = await captureBackground(t, tmp);
+		assert.equal(calls.length, 0);
+		const text = result.content[0]!.text;
+		assert.ok(text.includes(`but ${started}, which Pi started from, no longer exists`), text);
+		assert.match(text, /; restart Pi\.$/);
+	} finally {
+		hide.mock.restore();
+		syncBuiltinESMExports();
+	}
 });
