@@ -1,26 +1,26 @@
 diff --git a/docs/agents.md b/docs/agents.md
-index 8c201a30fd801f3aaac66e3dd50ce6423d3a6be2..703c33069f0bc67049e8aed5ed955aec48487ba8 100644
+index db6c369533cc2bdf9ac1fec2ebcfed2b8471ce97..0bb92fbf3c80d8a69299395280eee81211d22f8c 100644
 --- a/docs/agents.md
 +++ b/docs/agents.md
 @@ -508,7 +508,7 @@ Field notes:
  | `defaultProgress` | Maintain `progress.md`. |
  | `async` | Default a single-agent launch to background (`true`) or foreground (`false`) when the call omits `async`. Explicit call values and `forceTopLevelAsync` win. |
  | `launcher` | Name of a [`runnerLaunchers`](configuration.md#runnerlaunchers) entry that wraps this agent's background runner, such as a sandbox command. Names only; the command itself is defined in user config. See [Sandboxing background children with a launcher](#sandboxing-background-children-with-a-launcher). |
--| `timeoutMs` | Positive integer default runtime deadline in milliseconds for single-agent launches. Foreground launches use 30 minutes when neither the call nor agent provides a timeout; explicit `timeoutMs`/`maxRuntimeMs` and agent defaults win. |
-+| `timeoutMs` | Positive integer default runtime deadline in milliseconds for single-agent launches. No runtime deadline applies when neither the call, agent, nor configuration provides one; explicit `timeoutMs`/`maxRuntimeMs` and agent defaults win. |
+-| `timeoutMs` | Positive integer default runtime deadline in milliseconds for single-agent launches. Foreground launches use 30 minutes when neither the call nor agent provides a timeout; an explicit call `timeoutMs` wins. |
++| `timeoutMs` | Positive integer default runtime deadline in milliseconds for single-agent launches. No runtime deadline applies when neither the call, agent, nor configuration provides one; explicit `timeoutMs` and agent defaults win. |
  | `toolTimeoutMs` | Optional positive integer hard per-tool-call deadline in milliseconds. An explicit call value wins, then this agent default, global `toolTimeoutMs`, and `PI_SUBAGENT_TOOL_TIMEOUT_MS`. When omitted, known-fast built-in tools get a five-minute default; long-running tools get attention notices but no hard default. It does not extend the run-level deadline; `contact_supervisor`, `intercom`, and `subagent` are exempt. |
  | `acceptance` | Default for single-agent launches: a level such as `checked`, or a YAML map such as `{ level: "none", reason: "lightweight lookup" }`. Explicit call values win; chains and parallel tasks ignore it. It counts as explicit: it can raise the `acceptanceRole` level but lower it only with `level: "none"`, and a failed gate fails the run. |
  | `acceptanceRole` | Optional `read-only` or `writer` role for automatic acceptance inference. When omitted, automatic acceptance uses lightweight attestation; task wording and agent names do not escalate it. This does not grant or revoke tools. With `output`, a `read-only` child is told to return the artifact in its final reply for the runtime to save, instead of writing the file itself. |
 diff --git a/docs/configuration.md b/docs/configuration.md
-index a0c0354705b76c25a9e00151e3dc28ac3881b538..f96bc77154a23691f8244efc1ffb72207691fe50 100644
+index cf58cd500fd0e6efe40a4723773a9eb4b3c36540..812b867fc3b74e00d481316c652c8cab95c310d7 100644
 --- a/docs/configuration.md
 +++ b/docs/configuration.md
-@@ -432,17 +432,17 @@ Forces depth-0 internal single, parallel, and chain runs into background mode an
+@@ -426,17 +426,17 @@ Forces depth-0 internal single, parallel, and chain runs into background mode an
  { "timeoutMs": 3600000 }
  ```
  
--Global default runtime deadline, in milliseconds, for subagent runs. It replaces the built-in 30-minute deadline of foreground launches (single, parallel, chain, and workflow scripts), and it gives plain single-agent background runs a deadline, whenever no call-level `timeoutMs`/`maxRuntimeMs` applies. For single-agent launches, selected agent frontmatter `timeoutMs` still wins. Expiring this run-level deadline is terminal.
-+Global default runtime deadline, in milliseconds, for foreground launches (single, parallel, chain, and workflow scripts) and plain single-agent async runs whenever no call-level `timeoutMs`/`maxRuntimeMs` applies. Without a configured or explicit deadline, these runs have no runtime deadline. For single-agent launches, selected agent frontmatter `timeoutMs` still wins. Expiring this run-level deadline is terminal.
+-Global default runtime deadline, in milliseconds, for subagent runs whose call sets no `timeoutMs`. It replaces the built-in 30-minute deadline of foreground launches (single, parallel, chain, and workflow scripts), and it gives single-agent background runs, resumes, and each child of a background chain or parallel run a deadline. For single-agent launches and resumes, selected agent frontmatter `timeoutMs` still wins. Expiring this run-level deadline is terminal.
++Global default runtime deadline, in milliseconds, for foreground launches (single, parallel, chain, and workflow scripts) and plain single-agent async runs whenever no call-level `timeoutMs` applies. Without a configured or explicit deadline, these runs have no runtime deadline. For single-agent launches, selected agent frontmatter `timeoutMs` still wins. Expiring this run-level deadline is terminal.
  
 -With no deadline from the call, the agent or this setting, a background run in an interactive session keeps running. Every 30 minutes while it runs, the parent session gets a check-in such as `worker 1a2b3c4d has been running 30 min. Check it: subagent_status({id:"1a2b3c4d"}); steer or stop it if it's stuck.` The check-in is only a reminder: it doesn't stop the run or mark it as needing attention, and blocking waits keep waiting. It comes through the run's control notices, so `control.enabled: false`, or a `control.notifyOn` without `active_long_running`, turns it off. A session without a UI (`pi -p`, or a child session launching its own subagents) has no one to answer a check-in, so its background runs keep the 30-minute deadline. Foreground runs block the parent's tool call, so they keep theirs too.
 +An interactive background run without a deadline gets a check-in every 30 minutes. The check-in is only a reminder: it does not stop the run or mark it as needing attention. It comes through control notices, so `control.enabled: false`, or a `control.notifyOn` without `active_long_running`, turns it off.
@@ -38,7 +38,7 @@ index a0c0354705b76c25a9e00151e3dc28ac3881b538..f96bc77154a23691f8244efc1ffb7220
  
  ## `toolTimeoutMs`
  
-@@ -452,7 +452,7 @@ Composite async runs (async chains, parallel tasks, and scripted workflows) stay
+@@ -446,7 +446,7 @@ Composite async runs (async chains, parallel tasks, and scripted workflows) stay
  
  Optional hard per-tool-call deadline in milliseconds. When configured, a child that emits `tool_execution_start` but not `tool_execution_end` is terminated with `timedOut: true` and a tool-specific error. The effective value is resolved per child: explicit `subagent` call value, then agent frontmatter, then this config value, then `PI_SUBAGENT_TOOL_TIMEOUT_MS`.
  
@@ -48,23 +48,23 @@ index a0c0354705b76c25a9e00151e3dc28ac3881b538..f96bc77154a23691f8244efc1ffb7220
  The tool timer tracks each active `toolCallId` separately and never extends the run-level deadline: when the remaining run budget is shorter, the ordinary run-level timeout wins. `contact_supervisor`, `intercom`, and `subagent` are exempt because their legitimate purpose can be to wait for a human, supervisor, or background run. Use hard tool timeouts only for wedge protection; an elapsed timeout is not a mutation-safe boundary. Configured values must be positive integers no greater than `2147483647`; invalid or out-of-range values are rejected with a visible error rather than silently ignored.
  
 diff --git a/docs/observability.md b/docs/observability.md
-index b6a7389d313565fb22d547f4cddcb5379c6fdf9e..06133730bbeae6dd0c0a0b0fda5a35f82a9ffe02 100644
+index 824f6d0d98bbc99bb823b5c9d708d9fa64b797d7..14454666d917b4b509c99bedec0be0face6c352b 100644
 --- a/docs/observability.md
 +++ b/docs/observability.md
 @@ -4,7 +4,7 @@ Where running subagents show up, how to inspect them, and the files and events t
  
  ## Foreground runs
  
--Foreground runs stream progress in the conversation while they run. They default to a generous 30-minute wall-clock timeout when neither the call nor the selected agent provides a timeout; a global [`timeoutMs`](configuration.md#timeoutms) config replaces that default, and explicit `timeoutMs`/`maxRuntimeMs` and agent defaults win.
-+Foreground runs stream progress in the conversation while they run. They have no default wall-clock deadline unless configured; explicit `timeoutMs`/`maxRuntimeMs` and agent defaults take precedence over the global [`timeoutMs`](configuration.md#timeoutms) setting.
+-Foreground runs stream progress in the conversation while they run. They default to a generous 30-minute wall-clock timeout when neither the call nor the selected agent provides a timeout; a global [`timeoutMs`](configuration.md#timeoutms) config replaces that default, and a call's `timeoutMs` or the agent's default wins.
++Foreground runs stream progress in the conversation while they run. They have no default wall-clock deadline unless configured; explicit `timeoutMs` and agent defaults take precedence over the global [`timeoutMs`](configuration.md#timeoutms) setting.
  
  A foreground child is a pi session created inside the parent Pi process, not a second `pi` process. A run timeout, tool timeout, interrupt, or stop aborts the child session and disposes it. Detach keeps the session running inside the parent and publishes the same receipt and completion notification as before.
  
 diff --git a/docs/tool-reference.md b/docs/tool-reference.md
-index d370762a4dd08f5649ba7ab002b0af5f8680eff8..3df151dd91d791020323d4aabecce182b2a87096 100644
+index 2f6ed72bd6aa98a3a9f300e2305c2b36e050fbc9..c3eed631d898f9bb60653bda4333f751ba0d5e11 100644
 --- a/docs/tool-reference.md
 +++ b/docs/tool-reference.md
-@@ -51,7 +51,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: {
+@@ -52,7 +52,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: {
  | `worktree` | boolean | `false` | Own git worktree from a clean checkout; one writer per folder. `options.baseRef` picks the commit it starts from. |
  | `output` | string or `false` | agent default | Report file; `false`: none. See [Output mode details](#output-mode-details). |
  | `label` | string, 1–80 characters | task excerpt | 2–4 words naming the child. Names its session and status row, and is sent as `description` in `subagent:async-started`. |
@@ -74,7 +74,7 @@ index d370762a4dd08f5649ba7ab002b0af5f8680eff8..3df151dd91d791020323d4aabecce182
  | `options` | object | - | Rare launch fields: the table below. An unknown key is refused. |
  
 diff --git a/docs/workflows.md b/docs/workflows.md
-index cdb4dd9bbd66ecbe1d5627e6839e90e070f58d2b..c8c2a996786e68355e0d2eb817aff84844554b1b 100644
+index 4e5dba63495cb4b1200bcc59237ff2650fcf70ae..d5491b5f1632c0f0827d9eef8d7c817c80a205b3 100644
 --- a/docs/workflows.md
 +++ b/docs/workflows.md
 @@ -475,7 +475,7 @@ known, or for explicit emergency hotfix lanes.
@@ -100,7 +100,7 @@ index a34a29d2ed846418d68b9f106a0115045943bf55..fbb2c58430a999212bf38e6c3391a26d
  const args = process.argv.slice(2);
  const isRemove = args.includes("--remove") || args.includes("-r");
 diff --git a/src/extension/config.ts b/src/extension/config.ts
-index 8bedd70c7474d2e0a400259c0316c12705b252c6..93406d7892874dbb902a476effdd105ebdbabf4d 100644
+index 8b9abb4c02ea79265ad1c9a05f827261e07d3990..090ca48987d8ce0c57504d26e8a14c2fd952fada 100644
 --- a/src/extension/config.ts
 +++ b/src/extension/config.ts
 @@ -258,7 +258,14 @@ function validateConfig(config: Record<string, unknown>): void {
@@ -120,31 +120,31 @@ index 8bedd70c7474d2e0a400259c0316c12705b252c6..93406d7892874dbb902a476effdd105e
  	if (typeof raw !== "number" || !Number.isInteger(raw) || raw <= 0 || raw > 2_147_483_647) return undefined;
  	return raw;
 diff --git a/src/extension/schemas.ts b/src/extension/schemas.ts
-index c16d10643fc8fb124257363d93339399254cca2e..9487067e3064e396404ba369c880d3e8cf0c7366 100644
+index 292e70387bc549f92c15e3f2f717ec3a6c6a5524..8b70fbd287d866e4540a1cbc0e00ad2be9204506 100644
 --- a/src/extension/schemas.ts
 +++ b/src/extension/schemas.ts
-@@ -217,7 +217,7 @@ const SubagentParamProperties = {
+@@ -213,7 +213,7 @@ const SubagentParamProperties = {
  		description: "fresh/fork overrides every child; profile requires agent's declared defaultContext, ignoring config. Omitted: defaultSubagentContext wins over each agent defaultContext; implicit fork needs persisted parent + leaf, else fresh. forkContext may prune forks before spawn.",
  	})),
  	async: Type.Optional(Type.Boolean({ description: "Background; default asyncByDefault. false only to block parent." })),
--	timeoutMs: Type.Optional(Type.Integer({ minimum: 1, description: "Default: config timeoutMs, else 30m foreground; background runs get none with a UI (30-min check-ins) and 30m without; async composites have no default parent deadline. Alias maxRuntimeMs; must agree." })),
-+	timeoutMs: Type.Optional(Type.Integer({ minimum: 1, description: "Foreground and single async runs use config timeoutMs when set; otherwise no runtime deadline. Async composites have no default parent deadline. Alias maxRuntimeMs; must agree." })),
+-	timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
++	timeoutMs: Type.Optional(Type.Integer({ minimum: 1, description: "Foreground and single async runs use config timeoutMs when set; otherwise no runtime deadline. Async composites have no default parent deadline." })),
  	maxRuntimeMs: Type.Optional(Type.Integer({ minimum: 1, description: "Alias timeoutMs (same defaults)." })),
  	checkpointBeforeDeadlineMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 2_147_483_647, description: "Async single-agent runs only: the runner requests that the child checkpoint and stop this many ms before the run deadline (best-effort; the deadline kill still applies)." })),
  	toolTimeoutMs: Type.Optional(Type.Integer({ minimum: 1, description: "Per-tool deadline (ms); fast builtins default 5m." })),
 diff --git a/src/runs/background/async-execution.ts b/src/runs/background/async-execution.ts
-index fdc6b4a1e6aa8ff3a2898f903ba8175a3fff5899..182850483a49c525400b156c324bfceb5f56d6c3 100644
+index 6460149211cb4d2df45fe73b95e78d13bb5a7a14..b40e6028bdeaa7afc835c0a62143a8dc90aab586 100644
 --- a/src/runs/background/async-execution.ts
 +++ b/src/runs/background/async-execution.ts
-@@ -208,7 +208,6 @@ function parentExtensionProviderForChild(ctx: AsyncExecutionContext, disableAmbi
+@@ -209,7 +209,6 @@ function parentExtensionProviderForChild(ctx: AsyncExecutionContext, disableAmbi
  	return provider && ctx.parentProviderRegistry.getRegisteredProviderIds().includes(provider) ? provider : undefined;
  }
  
 -export const DEFAULT_ASYNC_TIMEOUT_MS = 30 * 60 * 1000;
  
- interface AsyncChainParams {
+ interface AsyncChainParams extends SubagentWorktreeSetupSettings {
  	chain: ChainStep[];
-@@ -1346,7 +1345,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
+@@ -1447,7 +1446,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
  			outputMode: behavior.outputMode,
  			sessionFile,
  			maxSubagentDepth: resolveChildMaxSubagentDepth(maxSubagentDepth, a.maxSubagentDepth),
@@ -189,30 +189,28 @@ index 721f9171348c9a965740a84fb54f6ad505c9a618..d33f1a8c2c92aea67d834d9a7aada0a1
  				throw new Error(`Auto-drain timed out after ${timeoutMs}ms with background work still active in session '${sessionId}'.`);
  			}
 diff --git a/src/runs/foreground/subagent-executor.ts b/src/runs/foreground/subagent-executor.ts
-index 68fd14e0a0a65036d1600c6b1412472bdfefdce2..e2950b65d6c6894ed7a31f3bbf39380c70bfd1bf 100644
+index 3918148bf60cc494aeaee2c6eb25d8606fce1d50..b3dd780f9a35dbf5bf2e6f7598d7fd1dfbf579e7 100644
 --- a/src/runs/foreground/subagent-executor.ts
 +++ b/src/runs/foreground/subagent-executor.ts
-@@ -50,7 +50,7 @@ import {
+@@ -51,7 +51,7 @@ import {
  	type SequentialStep,
  } from "../../shared/settings.ts";
  import { normalizeSkillInput } from "../../agents/skills.ts";
--import { buildAsyncRunnerSteps, DEFAULT_ASYNC_TIMEOUT_MS, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
-+import { buildAsyncRunnerSteps, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
+-import { buildAsyncRunnerSteps, DEFAULT_ASYNC_TIMEOUT_MS, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerPreflight, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
++import { buildAsyncRunnerSteps, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerPreflight, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
  import { updateActiveRunIndex } from "../background/active-run-index.ts";
  import { steeringReceipt } from "../background/steering.ts";
  import type { WaitExecute } from "../background/wait-tool.ts";
-@@ -3178,10 +3178,6 @@ function validateLaunchOutputSchemaOverrides(params: SubagentParamsLike): string
+@@ -3291,8 +3291,6 @@ function validateLaunchOutputSchemaOverrides(params: SubagentParamsLike): string
  	return undefined;
  }
  
 -export const DEFAULT_FOREGROUND_TIMEOUT_MS = 30 * 60 * 1000;
 -
--export { DEFAULT_ASYNC_TIMEOUT_MS };
--
  /**
   * Maximum delay a Node.js timer accepts. Values above the 32-bit signed integer
   * ceiling overflow `setTimeout`, which silently clamps the delay to ~1ms and
-@@ -3220,19 +3216,18 @@ export function resolveForegroundTimeout(params: SubagentParamsLike, defaultTime
+@@ -3331,19 +3329,18 @@ export function resolveForegroundTimeout(params: SubagentParamsLike, defaultTime
  
  /**
   * Resolve the effective launch timeout for a single-agent run, applying the
@@ -237,7 +235,7 @@ index 68fd14e0a0a65036d1600c6b1412472bdfefdce2..e2950b65d6c6894ed7a31f3bbf39380c
  	return resolveForegroundTimeout(params, defaultTimeoutMs);
  }
  
-@@ -5780,7 +5775,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -5921,7 +5918,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  				const overflowError = timerDelayOverflowError(name, value);
  				if (overflowError) return buildRequestedModeError(requestParams, overflowError);
  			}
@@ -246,25 +244,35 @@ index 68fd14e0a0a65036d1600c6b1412472bdfefdce2..e2950b65d6c6894ed7a31f3bbf39380c
  			const workflowUsageBudget = validateUsageBudgetConfig(requestParams.usageBudget ?? deps.config.usageBudget, requestParams.usageBudget ? "usageBudget" : "config.usageBudget");
  			if (workflowUsageBudget.error) return buildRequestedModeError(requestParams, workflowUsageBudget.error);
  			const workflowCwd = resolveRequestedCwd(parentCwd, requestParams.cwd);
-@@ -8008,6 +8003,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -8156,6 +8153,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  		// blocks are stripped from the inherited transcript by the resolver (they are bound
  		// to the parent session), which is not a reason to disable the child's own reasoning.
  		let sessionRunId: string | undefined;
 +		let sessionDirForIndex: (index?: number) => string;
+ 		let forkSessionsDir: string | undefined;
  		try {
  			assertLaunchableAgentsAllowedBeforeFork();
- 			const pruneSession = contextPolicy.usesFork && deps.config.forkContext?.mode === "pruned"
-@@ -8022,6 +8018,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -8171,7 +8169,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  						if (!sessionRunId) throw new Error("A fork session was requested before the launch's run id was assigned.");
  						return sessionRunId;
  					},
+-					forksDir: () => forkSessionsDir,
 +					...(effectiveParams.sessionDir || deps.config.defaultSessionDir
 +						? { sessionDirForIndex: (index?: number) => sessionDirForIndex(index) }
 +						: {}),
  				},
  			);
  			prepareForkSessionForIndex = forkContextResolver.prepareSessionForIndex;
-@@ -8157,7 +8156,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -8306,7 +8306,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+ 		}
+ 		// With a configured session directory, fork copies go inside this run's own root, which the
+ 		// fleet, the inspector and fork cleanup already read; otherwise they stay next to the parent session.
+-		if (effectiveParams.sessionDir || deps.config.defaultSessionDir) forkSessionsDir = path.join(sessionRoot, "forks");
++		if (effectiveParams.sessionDir || deps.config.defaultSessionDir) forkSessionsDir = sessionRoot;
+ 		try {
+ 			fs.mkdirSync(sessionRoot, { recursive: true });
+ 		} catch (error) {
+@@ -8318,7 +8318,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  				contextPolicy.contextSummary,
  			);
  		}
@@ -274,19 +282,19 @@ index 68fd14e0a0a65036d1600c6b1412472bdfefdce2..e2950b65d6c6894ed7a31f3bbf39380c
  		const forkSessionFileForTask: ForkSessionFileForTask = (agentName, idx = 0) => {
  			if (!shouldForkAgent(contextPolicy, agentName)) return undefined;
 diff --git a/src/shared/fork-context.ts b/src/shared/fork-context.ts
-index 59714f77d60487cd4f8994ba93284e957bfc969c..3bd1f0372383362d5e43a2ed9fb0372ed8867bd5 100644
+index 749fce5a5b56eb57be1bd452ed43ade0e5041a29..85748cfe0af06d61ea9efe249e75523308c74b18 100644
 --- a/src/shared/fork-context.ts
 +++ b/src/shared/fork-context.ts
-@@ -51,6 +51,8 @@ interface ForkContextResolverOptions {
- 	pruneSession?: (sessionFile: string) => Promise<void>;
- 	/** Run id that names this launch's fork directory, read when the first fork is created. */
+@@ -54,6 +54,8 @@ interface ForkContextResolverOptions {
  	runDirName: () => string;
-+	/** Optional per-child branch directory; preserves the parent-derived layout when omitted. */
+ 	/** Directory that holds the per-run fork directories, read when the first fork is created. Defaults to a `forks` directory derived from the parent session file. */
+ 	forksDir?: () => string | undefined;
++	/** Optional per-child directory override. */
 +	sessionDirForIndex?: (index?: number) => string;
  }
  
  interface ForkContextResolver {
-@@ -173,19 +175,13 @@ export function createForkContextResolver(
+@@ -202,18 +204,11 @@ export function createForkContextResolver(
  	const openSession = options.openSession
  		?? sessionManager.openSession
  		?? ((file: string, dir?: string) => SessionManager.open(file, dir));
@@ -303,28 +311,25 @@ index 59714f77d60487cd4f8994ba93284e957bfc969c..3bd1f0372383362d5e43a2ed9fb0372e
 -	// loose next to run-N/ result directories. Derived from the file path
 -	// rather than getSessionDir() so it also works when the manager cannot
 -	// report its directory.
--	const forksDir = path.join(
-+	// a still-running forked subagent must not become that session. Callers that
-+	// already selected an isolated per-child root use it instead; the official
-+	// parentSession header still records the branch relationship.
-+	const defaultForksDir = path.join(
++	// a still-running forked subagent must not become that session. A configured
++	// isolated root is used when supplied; otherwise derive one from the parent.
+ 	const derivedForksDir = path.join(
  		path.dirname(parentSessionFile),
  		path.basename(parentSessionFile, ".jsonl"),
- 		"forks",
-@@ -202,7 +198,7 @@ export function createForkContextResolver(
+@@ -231,7 +226,7 @@ export function createForkContextResolver(
  				throw new Error(`Parent session file does not exist: ${parentSessionFile}. Pi has not persisted enough history to fork yet.`);
  			}
  			// Nested resume accepts a session file only under a directory named by the run's id.
--			const sessionDir = path.join(forksDir, options.runDirName());
-+			const sessionDir = options.sessionDirForIndex?.(index) ?? path.join(defaultForksDir, options.runDirName());
+-			const sessionDir = path.join(options.forksDir?.() ?? derivedForksDir, options.runDirName());
++			const sessionDir = options.sessionDirForIndex?.(index) ?? path.join(options.forksDir?.() ?? derivedForksDir, options.runDirName());
  			const sourceManager = openSession(parentSessionFile, sessionDir);
  			const sessionFile = sourceManager.createBranchedSession(leafId);
  			if (!sessionFile) {
 diff --git a/src/shared/types.ts b/src/shared/types.ts
-index 5628015b6bc9f11a60eb23bdfb395a70df284795..2a903487f4322c33ee5fc614a4f9823d9156e222 100644
+index 7e8a2bb54f10b0d91f3d734968c7217d77db53c2..e1cd8d1df0296e597df36ba318eefd08db450b23 100644
 --- a/src/shared/types.ts
 +++ b/src/shared/types.ts
-@@ -2847,10 +2847,11 @@ export interface ExtensionConfig {
+@@ -2845,10 +2845,11 @@ export interface ExtensionConfig {
  	/** Global cap on simultaneously-running subagent tasks within a single run. Defaults to 20. */
  	globalConcurrencyLimit?: number;
  	/**
@@ -341,73 +346,31 @@ index 5628015b6bc9f11a60eb23bdfb395a70df284795..2a903487f4322c33ee5fc614a4f9823d
  	 */
  	timeoutMs?: number;
 diff --git a/test/integration/async-execution.part-1.test.ts b/test/integration/async-execution.part-1.test.ts
-index f15f3cbd83c7775d30d7623d140723be1f298631..967140744dcb470782e9bf6ac08fa89cccee25d5 100644
+index 4d7b2080e7855997cf3984e6dd5e23c6c89167a3..9b364b65a0bbefa617fb33a8eca715d015a3f83d 100644
 --- a/test/integration/async-execution.part-1.test.ts
 +++ b/test/integration/async-execution.part-1.test.ts
-@@ -1168,6 +1168,58 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
- 		assert.equal(status.steps?.[0]?.sessionFile, path.join(tempDir, "parent-fork-layout", "forks", id, "forked.jsonl"));
+@@ -1244,14 +1244,14 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
+ 	it("keeps a background forked child's session under defaultSessionDir", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
+ 		const sessionsDir = path.join(tempDir, "child-sessions");
+ 		const { id, status } = await launchForkWithSessionDir("parent-fork-default-dir", { defaultSessionDir: sessionsDir });
+-		assert.equal(status.steps?.[0]?.sessionFile, path.join(sessionsDir, id, "forks", id, "forked.jsonl"));
++		assert.equal(status.steps?.[0]?.sessionFile, path.join(sessionsDir, id, "run-0", "forked.jsonl"));
  	});
  
-+	it("keeps direct background forks under configured or per-call run roots", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
-+		mockPi.onCall({ output: "configured fork layout" });
-+		const parentSessionFile = path.join(tempDir, "configured-parent-fork-layout.jsonl");
-+		const defaultSessionDir = path.join(tempDir, "configured-fork-sessions");
-+		const explicitSessionDir = path.join(tempDir, "explicit-fork-sessions");
-+		const sessionHeader = JSON.stringify({ type: "session", cwd: fs.realpathSync(tempDir) });
-+		fs.writeFileSync(parentSessionFile, `${sessionHeader}\n`, "utf-8");
-+		const ctx = {
-+			...makeMinimalCtx(tempDir),
-+			sessionManager: {
-+				getSessionId: () => "configured-session-fork-layout",
-+				getSessionFile: () => parentSessionFile,
-+				getLeafId: () => "leaf-current",
-+				openSession: (_file: string, sessionDir: string) => ({
-+					createBranchedSession: () => {
-+						const forkedSessionFile = path.join(sessionDir, "forked.jsonl");
-+						fs.mkdirSync(sessionDir, { recursive: true });
-+						fs.writeFileSync(forkedSessionFile, `${sessionHeader}\n`, "utf-8");
-+						return forkedSessionFile;
-+					},
-+				}),
-+			},
-+		};
-+		const executor = makeAsyncExecutor([makeAgent("worker")], { defaultSessionDir });
-+
-+		const configured = await executor.execute(
-+			"async-fork-configured-session-root",
-+			{ agent: "worker", task: "Report", async: true, context: "fork", acceptance: false },
-+			new AbortController().signal,
-+			undefined,
-+			ctx,
-+		) as AsyncExecutionResult;
-+		assert.equal(configured.isError, undefined, configured.content[0]?.text);
-+		const configuredId = configured.details.asyncId!;
-+		await readAsyncPayload(configuredId);
-+		const configuredStatus = JSON.parse(fs.readFileSync(path.join(ASYNC_DIR, configuredId, "status.json"), "utf-8")) as AsyncStatusPayload;
-+		assert.equal(configuredStatus.steps?.[0]?.sessionFile, path.join(defaultSessionDir, configuredId, "run-0", "forked.jsonl"));
-+
-+		const explicit = await executor.execute(
-+			"async-fork-explicit-session-root",
-+			{ agent: "worker", task: "Report again", async: true, context: "fork", sessionDir: explicitSessionDir, acceptance: false },
-+			new AbortController().signal,
-+			undefined,
-+			ctx,
-+		) as AsyncExecutionResult;
-+		assert.equal(explicit.isError, undefined, explicit.content[0]?.text);
-+		const explicitId = explicit.details.asyncId!;
-+		await readAsyncPayload(explicitId);
-+		const explicitStatus = JSON.parse(fs.readFileSync(path.join(ASYNC_DIR, explicitId, "status.json"), "utf-8")) as AsyncStatusPayload;
-+		assert.equal(explicitStatus.steps?.[0]?.sessionFile, path.join(explicitSessionDir, explicitId, "run-0", "forked.jsonl"));
-+	});
-+
- 	it("launches foreground and background children with the parent session's project trust", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
- 		const executor = makeAsyncExecutor([makeAgent("worker")]);
- 		const ctx = { ...makeMinimalCtx(tempDir), isProjectTrusted: () => false };
+ 	it("keeps a forked child's session launched with sessionDir where the fleet and inspector read the run's transcripts", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
+ 		const sessionsDir = path.join(tempDir, "explicit-sessions");
+ 		const { id, status, sessionRoot } = await launchForkWithSessionDir("parent-fork-explicit-dir", {}, { sessionDir: sessionsDir });
+ 		const sessionFile = status.steps?.[0]?.sessionFile;
+-		assert.equal(sessionFile, path.join(sessionsDir, id, "forks", id, "forked.jsonl"));
++		assert.equal(sessionFile, path.join(sessionsDir, id, "run-0", "forked.jsonl"));
+ 		assert.deepEqual(readSessionMessagesTail(sessionFile!, 5, [sessionRoot!]).warnings, []);
+ 	});
+ 
 diff --git a/test/integration/async-execution.part-4.test.ts b/test/integration/async-execution.part-4.test.ts
-index 6ef5f78c45769ddbdfb26283e5c63a6d6cca17e0..283bcc714fbb6a25235bdf957048bdb7ab7880ab 100644
+index bbadc51d3ca0a664bc7a916cd7eb198cf42a7c06..4a01bf050edf434ac5163cb44f4b30f6cbd56bec 100644
 --- a/test/integration/async-execution.part-4.test.ts
 +++ b/test/integration/async-execution.part-4.test.ts
-@@ -1241,7 +1241,7 @@ setTimeout(() => process.exit(90), 15000).unref();
+@@ -1371,7 +1371,7 @@ setTimeout(() => process.exit(90), 15000).unref();
  		}
  	});
  
@@ -416,7 +379,7 @@ index 6ef5f78c45769ddbdfb26283e5c63a6d6cca17e0..283bcc714fbb6a25235bdf957048bdb7
  		mockPi.onCall({ delay: 2_000, output: "first done" });
  		mockPi.onCall({ delay: 2_500, output: "appended done" });
  		const id = `async-check-in-append-${Date.now().toString(36)}`;
-@@ -1261,7 +1261,7 @@ setTimeout(() => process.exit(90), 15000).unref();
+@@ -1391,7 +1391,7 @@ setTimeout(() => process.exit(90), 15000).unref();
  		assert.equal(result.success, true, result.error);
  		const rows = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
  		assert.equal(rows.filter((row) => row.type === "subagent.chain.append.accepted").length, 1);
@@ -426,7 +389,7 @@ index 6ef5f78c45769ddbdfb26283e5c63a6d6cca17e0..283bcc714fbb6a25235bdf957048bdb7
  
  	it("reads each step's own deadline for check-ins after a dynamic fan-out group", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 diff --git a/test/integration/intercom-result-delivery.test.ts b/test/integration/intercom-result-delivery.test.ts
-index e5b0c492a560e75575131fa1a9904588c17a0944..7c550cea5d5148eb80bcbd3c9f7069fd438a0504 100644
+index bf85cc1d48e45b92a41c6dac4752b0a7f40ec232..1680d454a74bc0e6470ea0b29d17edb31e830244 100644
 --- a/test/integration/intercom-result-delivery.test.ts
 +++ b/test/integration/intercom-result-delivery.test.ts
 @@ -623,7 +623,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not
@@ -438,7 +401,7 @@ index e5b0c492a560e75575131fa1a9904588c17a0944..7c550cea5d5148eb80bcbd3c9f7069fd
  			assert.equal(status.steps?.[0]?.externalJob?.operation, "follow-up");
  			assert.equal(status.steps?.[0]?.externalJob?.parentProviderJobId, "job-parent");
  			assert.equal(status.steps?.[0]?.externalJob?.requestDigest, requestDigest);
-@@ -1265,7 +1265,8 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not
+@@ -1318,7 +1318,8 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not
  			revivedId = result.details?.asyncId;
  			assert.ok(revivedId);
  			const resultPath = path.join(RESULTS_DIR, `${revivedId}.json`);
@@ -449,7 +412,7 @@ index e5b0c492a560e75575131fa1a9904588c17a0944..7c550cea5d5148eb80bcbd3c9f7069fd
  			assert.equal(fs.existsSync(path.join(tempDir, "feature.txt")), false);
  			assert.equal(status.parallelHandoff?.changedPatches, 1);
 diff --git a/test/integration/single-execution.part-2.test.ts b/test/integration/single-execution.part-2.test.ts
-index 3f27b6527d0d2cf038393451e831513a0bc05082..ad48c4567302ca61b860432deebae000b8c65b79 100644
+index 77fa0f833c918130a9b71fc7074aba7d089f1be1..07a44ae7f040005137177e19d0d3a6dd7d380175 100644
 --- a/test/integration/single-execution.part-2.test.ts
 +++ b/test/integration/single-execution.part-2.test.ts
 @@ -9,6 +9,7 @@ import {
@@ -460,7 +423,7 @@ index 3f27b6527d0d2cf038393451e831513a0bc05082..ad48c4567302ca61b860432deebae000
  import * as fs from "node:fs";
  import * as path from "node:path";
  import { execFileSync } from "node:child_process";
-@@ -1712,6 +1713,81 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -1789,6 +1790,81 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  		}
  	});
  
@@ -542,7 +505,7 @@ index 3f27b6527d0d2cf038393451e831513a0bc05082..ad48c4567302ca61b860432deebae000
  	it("completes no-edit foreground runs independently of task prose and tool capability", async () => {
  		const cleanRepo = path.join(tempDir, "no-edit-clean-repo");
  		fs.mkdirSync(cleanRepo);
-@@ -4334,7 +4410,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -4411,7 +4487,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  		assert.equal(mockPi.callCount(), 0);
  	});
  
@@ -551,7 +514,7 @@ index 3f27b6527d0d2cf038393451e831513a0bc05082..ad48c4567302ca61b860432deebae000
  		mockPi.onCall({ output: "package default" });
  		mockPi.onCall({ output: "explicit timeout" });
  		mockPi.onCall({ output: "max runtime alias" });
-@@ -4348,8 +4424,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -4425,8 +4501,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  			undefined,
  			makeMinimalCtx(tempDir),
  		);
@@ -561,7 +524,7 @@ index 3f27b6527d0d2cf038393451e831513a0bc05082..ad48c4567302ca61b860432deebae000
  
  		const explicitResult = await defaultExecutor.execute(
  			"foreground-timeout-explicit",
-@@ -4388,7 +4463,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -4465,7 +4540,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  		mockPi.onCall({ output: "agent over config" });
  		mockPi.onCall({ output: "invalid config ignored" });
  
@@ -570,7 +533,7 @@ index 3f27b6527d0d2cf038393451e831513a0bc05082..ad48c4567302ca61b860432deebae000
  		const configExecutor = makeExecutor([makeAgent("echo")], { timeoutMs: NINETY_MIN });
  		const configResult = await configExecutor.execute(
  			"config-timeout-default",
-@@ -4419,7 +4494,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -4496,7 +4571,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  		);
  		assert.equal(agentResult.details?.timeoutMs, 4_000);
  
@@ -579,7 +542,7 @@ index 3f27b6527d0d2cf038393451e831513a0bc05082..ad48c4567302ca61b860432deebae000
  		const invalidResult = await makeExecutor([makeAgent("echo")], { timeoutMs: -1 }).execute(
  			"config-timeout-invalid",
  			{ agent: "echo", task: "Task", async: false },
-@@ -4427,7 +4502,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -4504,7 +4579,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  			undefined,
  			makeMinimalCtx(tempDir),
  		);
@@ -588,45 +551,46 @@ index 3f27b6527d0d2cf038393451e831513a0bc05082..ad48c4567302ca61b860432deebae000
  	});
  
  	it("applies the global config timeout default to foreground workflow scripts", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-@@ -5114,18 +5189,21 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -5191,19 +5266,21 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  
  	for (const reason of ["need_decision", "progress_update"] as const) {
  		it(`foreground timeoutMs ${reason === "need_decision" ? "pauses while a child waits on" : "keeps running through"} contact_supervisor ${reason}`, async () => {
+-			// timeoutMs counts from launch, so it must outlast a slow Windows start of the mock child before the question.
 +			// The run deadline includes child startup; leave Windows time to reach the tool event.
 +			const timeoutMs = process.platform === "win32" ? 2_000 : 250;
 +			const waitMs = process.platform === "win32" ? 3_000 : 400;
  			mockPi.onCall({ steps: [
  				{ delay: 40, jsonl: [{ ...events.toolStart("contact_supervisor", { reason, message: "Question" }), toolCallId: "ask-1" }] },
--				{ delay: 400, jsonl: [{ ...events.toolEnd("contact_supervisor"), toolCallId: "ask-1" }] },
+-				{ delay: 3000, jsonl: [{ ...events.toolEnd("contact_supervisor"), toolCallId: "ask-1" }] },
 +				{ delay: waitMs, jsonl: [{ ...events.toolEnd("contact_supervisor"), toolCallId: "ask-1" }] },
  				{ delay: 40, jsonl: [events.assistantMessage("Done")] },
  			] });
--			const result = await runSync(tempDir, makeAgentConfigs(["worker"]), "worker", "Task", { timeoutMs: 250, acceptance: false });
+-			const result = await runSync(tempDir, makeAgentConfigs(["worker"]), "worker", "Task", { timeoutMs: 2000, acceptance: false });
 +			const result = await runSync(tempDir, makeAgentConfigs(["worker"]), "worker", "Task", { timeoutMs, acceptance: false });
  			if (reason === "need_decision") {
  				assert.equal(result.exitCode, 0, result.error);
  				assert.notEqual(result.timedOut, true);
  			} else {
  				assert.equal(result.timedOut, true);
--				assert.equal(result.error, "Subagent timed out after 250ms.");
+-				assert.equal(result.error, "Subagent timed out after 2000ms.");
 +				assert.equal(result.error, `Subagent timed out after ${timeoutMs}ms.`);
  			}
  		});
  	}
 diff --git a/test/unit/async-execution.test.ts b/test/unit/async-execution.test.ts
-index 43e5664fbce149537748a88d59a70eb77158233d..aba4fe857c8e4165ce6a92d2fbbf851ea9df4bc0 100644
+index 94782b5ad4898bacc4dd200c31b2d972f963d5d1..4b194100f4de0d10e541be57c0c2e91d5fa7b46a 100644
 --- a/test/unit/async-execution.test.ts
 +++ b/test/unit/async-execution.test.ts
-@@ -4,7 +4,7 @@ import * as os from "node:os";
+@@ -7,7 +7,7 @@ import * as os from "node:os";
  import * as path from "node:path";
  import { describe, it } from "node:test";
  import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
--import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, DEFAULT_ASYNC_TIMEOUT_MS, emitProcessTerminalEvent, executeAsyncSingle, formatAsyncStartedMessage, resolveAsyncRunnerLogPaths } from "../../src/runs/background/async-execution.ts";
-+import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, emitProcessTerminalEvent, executeAsyncSingle, formatAsyncStartedMessage, resolveAsyncRunnerLogPaths } from "../../src/runs/background/async-execution.ts";
+-import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, DEFAULT_ASYNC_TIMEOUT_MS, emitProcessTerminalEvent, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerLogPaths, resolveAsyncRunnerPreflight } from "../../src/runs/background/async-execution.ts";
++import { buildAsyncRunnerSteps, assertClaudeCodeOverrideIsLocal, emitProcessTerminalEvent, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, resolveAsyncRunnerLogPaths, resolveAsyncRunnerPreflight } from "../../src/runs/background/async-execution.ts";
+ import { acquireActiveAsyncCapacity, getActiveAsyncCapacitySnapshot } from "../../src/runs/background/active-async-capacity.ts";
  import type { AgentConfig } from "../../src/agents/agents.ts";
- import { DEFAULT_ARTIFACT_CONFIG, SUBAGENT_PROCESS_TERMINAL_EVENT } from "../../src/shared/types.ts";
- import { registerRequiredChildExtensions } from "../../src/api/required-child-extensions.ts";
-@@ -255,10 +255,10 @@ describe("async runner execution", () => {
+ import { DEFAULT_ARTIFACT_CONFIG, DIRS, SUBAGENT_PROCESS_TERMINAL_EVENT } from "../../src/shared/types.ts";
+@@ -259,10 +259,10 @@ describe("async runner execution", () => {
  		});
  
  		assert.ok("steps" in result, "expected successful step build");
@@ -639,7 +603,7 @@ index 43e5664fbce149537748a88d59a70eb77158233d..aba4fe857c8e4165ce6a92d2fbbf851e
  	});
  
  	it("gives async children no default deadline in an interactive session, keeping agent-level deadlines", () => {
-@@ -275,7 +275,7 @@ describe("async runner execution", () => {
+@@ -279,7 +279,7 @@ describe("async runner execution", () => {
  		assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [undefined, 7_000]);
  	});
  
@@ -648,7 +612,7 @@ index 43e5664fbce149537748a88d59a70eb77158233d..aba4fe857c8e4165ce6a92d2fbbf851e
  		for (const interactive of [true, false]) {
  			const result = buildAsyncRunnerSteps("config-timeout-run", {
  				chain: [{ parallel: [{ agent: "default-worker", task: "default" }, { agent: "custom-worker", task: "custom" }] }],
-@@ -288,7 +288,7 @@ describe("async runner execution", () => {
+@@ -292,7 +292,7 @@ describe("async runner execution", () => {
  			assert.ok("steps" in result, "expected successful step build");
  			const parallel = result.steps[0];
  			assert.ok(parallel && "parallel" in parallel && Array.isArray(parallel.parallel));
@@ -685,10 +649,10 @@ index ce1e84c9a8c84bc7f2c174a6b84f2dbdfd20869a..69793d7b9710a58637569ea679a5881c
  		await assert.rejects(() => drainOutstandingWork({
  			state: state(),
 diff --git a/test/unit/core-tools.test.ts b/test/unit/core-tools.test.ts
-index c7ab597429423e47c6d565d932d987a0f2cfd456..004be12c45d0f6c1a520a3a186ee6f06768958fc 100644
+index 19f3c886d4b35a60cb469fabb878cf9430d603f8..40064faaa0c440da4de7f42306e57dfab8b3e0b6 100644
 --- a/test/unit/core-tools.test.ts
 +++ b/test/unit/core-tools.test.ts
-@@ -290,7 +290,7 @@ describe("the parent session's subagent tools", () => {
+@@ -407,7 +407,7 @@ describe("the parent session's subagent tools", () => {
  		assert.doesNotMatch(notice!, /Results are evidence|Reviewer findings|A failed run blocks its lane/);
  	});
  
@@ -697,7 +661,7 @@ index c7ab597429423e47c6d565d932d987a0f2cfd456..004be12c45d0f6c1a520a3a186ee6f06
  		for (const ui of [true, false]) {
  			mockPi.reset();
  			mockPi.onCall({ output: "done" });
-@@ -306,7 +306,7 @@ describe("the parent session's subagent tools", () => {
+@@ -423,7 +423,7 @@ describe("the parent session's subagent tools", () => {
  			steps.push(["subagent_resume", { id, message: "More" }], ["subagent_resume", { id: timedId, message: "More" }], "resumed");
  			await session.prompt("go");
  			const [, launched, , resumed, resumedTimed] = results(session);
@@ -706,11 +670,20 @@ index c7ab597429423e47c6d565d932d987a0f2cfd456..004be12c45d0f6c1a520a3a186ee6f06
  			assert.equal(resumedTimed!.timeoutMs, 7_200_000, resumedTimed!.text);
  		}
  	});
+@@ -541,7 +541,7 @@ describe("the parent session's subagent tools", () => {
+ 		assert.equal(launched!.isError, false, launched!.text);
+ 		const runId = fs.readdirSync(sessionDir).find((name) => name !== "forks");
+ 		assert.ok(runId, launched!.text);
+-		const folder = path.join(sessionDir, runId, "forks");
++		const folder = path.join(sessionDir, runId);
+ 		assert.ok(launched!.text.split("\n").some((line) => line.startsWith("Fork: the child got a copy of this session (") && (line.includes(` under ${folder};`) || line.includes(` under ${folder}.`))), launched!.text);
+ 	});
+ 
 diff --git a/test/unit/fork-context.test.ts b/test/unit/fork-context.test.ts
-index e377b58b890f442b110824e62a80efa531752fc6..28e83b15191cc1596b5139ea16307c33f2728eee 100644
+index e03258cfb0eaf8a3632c8997742e19d3fac4b764..bdd131f0e1878784948131a7033d82fe3e86148c 100644
 --- a/test/unit/fork-context.test.ts
 +++ b/test/unit/fork-context.test.ts
-@@ -211,6 +211,46 @@ describe("createForkContextResolver", () => {
+@@ -236,6 +236,46 @@ describe("createForkContextResolver", () => {
  		}
  	});
  
@@ -758,32 +731,33 @@ index e377b58b890f442b110824e62a80efa531752fc6..28e83b15191cc1596b5139ea16307c33
  		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-user-only-"));
  		try {
 diff --git a/test/unit/schemas.test.ts b/test/unit/schemas.test.ts
-index af7817d1941c4a15130443fb98fbfe22f4111654..df20db383e5d575f90867f65dc91c11467b05f76 100644
+index 38c5afe01d5c7b41219b11bda48d38d6fa2d1697..03cbb6cc5cb3a57e414a3662f919b4903e3e0ff9 100644
 --- a/test/unit/schemas.test.ts
 +++ b/test/unit/schemas.test.ts
-@@ -290,8 +290,8 @@ describe("SubagentParams schema", { skip: !schemasAvailable ? "typebox not avail
+@@ -268,6 +268,11 @@ describe("SubagentParams schema", { skip: !schemasAvailable ? "typebox not avail
  		assert.ok(maxRuntimeSchema, "maxRuntimeMs schema should exist");
  		assert.equal(timeoutSchema.minimum, 1);
  		assert.equal(maxRuntimeSchema.minimum, 1);
--		assert.match(String(timeoutSchema.description ?? ""), /config timeoutMs, else 30m foreground/i);
--		assert.match(String(timeoutSchema.description ?? ""), /background runs get none with a UI \(30-min check-ins\) and 30m without/i);
 +		assert.match(String(timeoutSchema.description ?? ""), /foreground and single async runs/i);
 +		assert.match(String(timeoutSchema.description ?? ""), /use config timeoutMs when set; otherwise no runtime deadline/i);
- 		assert.match(String(timeoutSchema.description ?? ""), /async composites have no default parent deadline/i);
- 		assert.doesNotMatch(String(timeoutSchema.description ?? ""), /foreground-only/i);
- 		assert.match(String(maxRuntimeSchema.description ?? ""), /timeoutMs/i);
++		assert.match(String(timeoutSchema.description ?? ""), /async composites have no default parent deadline/i);
++		assert.doesNotMatch(String(timeoutSchema.description ?? ""), /foreground-only/i);
++		assert.match(String(maxRuntimeSchema.description ?? ""), /timeoutMs/i);
+ 		assert.match(String(maxRuntimeSchema.description ?? ""), /Alias timeoutMs \(same defaults\)/);
+ 		assert.equal(turnBudgetSchema, undefined);
+ 		assert.equal(toolBudgetSchema?.properties?.soft?.minimum, 1);
 diff --git a/test/unit/timeout-defaults.test.ts b/test/unit/timeout-defaults.test.ts
-index 4cc624c0ec2bd568299e656658417b9850397740..c2110c540f662a84ad8022db3baab8db916777a3 100644
+index b8f63bcbe54e57c278404f883b6914f665e09fcd..c2110c540f662a84ad8022db3baab8db916777a3 100644
 --- a/test/unit/timeout-defaults.test.ts
 +++ b/test/unit/timeout-defaults.test.ts
 @@ -1,30 +1,19 @@
  import assert from "node:assert/strict";
  import { describe, it } from "node:test";
 -import {
--	DEFAULT_ASYNC_TIMEOUT_MS,
 -	DEFAULT_FOREGROUND_TIMEOUT_MS,
 -	resolveSingleAgentLaunchTimeout,
 -} from "../../src/runs/foreground/subagent-executor.ts";
+-import { DEFAULT_ASYNC_TIMEOUT_MS } from "../../src/runs/background/async-execution.ts";
 +import { resolveSingleAgentLaunchTimeout } from "../../src/runs/foreground/subagent-executor.ts";
  import { resolveConfigDefaultTimeoutMs } from "../../src/extension/config.ts";
  
