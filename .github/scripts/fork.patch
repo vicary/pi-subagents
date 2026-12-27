@@ -1,18 +1,16 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index b7ecfc26035723413190568abfbf9e13440fc65b..c026591303e2bb6ea922ad886b04340772860345 100644
+index b7ecfc26035723413190568abfbf9e13440fc65b..907ef1f768d2c191112869c9c6ca595fa05a5584 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -2,6 +2,10 @@
+@@ -8,6 +8,8 @@
  
- ## [Unreleased]
+ ## [0.91.0] - 2026-12-20
  
-+### Fork differences
++**Fork difference:** Unlike the upstream description below, this fork has no implicit 30-minute runtime kill for foreground or headless runs. Configured global deadlines do not apply to native async composite children; explicit and agent deadlines still apply.
 +
-+- Unlike the upstream 0.91.0 description below, this fork has no implicit 30-minute runtime kill for foreground or headless runs. Configured global deadlines do not apply to native async composite children; explicit and agent deadlines still apply.
-+
- ### Fixed
+ ### Highlights
  
- - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).
+ - Your agent gets nine small tools in place of 0.90's one large tool and its skill. Once it delegates, it carries less than a third of the context it did, with every feature kept; rarely used features such as schedules and missions load through Pi's tool search only when needed. If your AGENTS.md, prompts or permission rules name `subagent` or load the `pi-subagents` skill, see the **Breaking** entry under Changed.
 diff --git a/docs/agents.md b/docs/agents.md
 index db6c369533cc2bdf9ac1fec2ebcfed2b8471ce97..0bb92fbf3c80d8a69299395280eee81211d22f8c 100644
 --- a/docs/agents.md
