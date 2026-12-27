@@ -1,3 +1,18 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b7ecfc26035723413190568abfbf9e13440fc65b..c026591303e2bb6ea922ad886b04340772860345 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,10 @@
+ 
+ ## [Unreleased]
+ 
++### Fork differences
++
++- Unlike the upstream 0.91.0 description below, this fork has no implicit 30-minute runtime kill for foreground or headless runs. Configured global deadlines do not apply to native async composite children; explicit and agent deadlines still apply.
++
+ ### Fixed
+ 
+ - On Windows, a background run died when the Pi that started it exited, so reloading or restarting Pi in the middle of a run lost the run, and the new Pi reported it dead without waking the session that was waiting on it. The run now keeps going after Pi exits, as it does on macOS and Linux, and still opens no console window, including for commands that Pi or an extension starts inside it without hiding their window. A Windows background launch now returns once the run has started and reported its process id. Thanks to [@MylesMCook](https://github.com/MylesMCook) for the report and the suggested fix (#3424).
 diff --git a/docs/agents.md b/docs/agents.md
 index db6c369533cc2bdf9ac1fec2ebcfed2b8471ce97..0bb92fbf3c80d8a69299395280eee81211d22f8c 100644
 --- a/docs/agents.md
@@ -12,7 +27,7 @@ index db6c369533cc2bdf9ac1fec2ebcfed2b8471ce97..0bb92fbf3c80d8a69299395280eee812
  | `acceptance` | Default for single-agent launches: a level such as `checked`, or a YAML map such as `{ level: "none", reason: "lightweight lookup" }`. Explicit call values win; chains and parallel tasks ignore it. It counts as explicit: it can raise the `acceptanceRole` level but lower it only with `level: "none"`, and a failed gate fails the run. |
  | `acceptanceRole` | Optional `read-only` or `writer` role for automatic acceptance inference. When omitted, automatic acceptance uses lightweight attestation; task wording and agent names do not escalate it. This does not grant or revoke tools. With `output`, a `read-only` child is told to return the artifact in its final reply for the runtime to save, instead of writing the file itself. |
 diff --git a/docs/configuration.md b/docs/configuration.md
-index cf58cd500fd0e6efe40a4723773a9eb4b3c36540..812b867fc3b74e00d481316c652c8cab95c310d7 100644
+index cf58cd500fd0e6efe40a4723773a9eb4b3c36540..83fd36e4b7f9a73627415eeacda965c8d58efd6f 100644
 --- a/docs/configuration.md
 +++ b/docs/configuration.md
 @@ -426,17 +426,17 @@ Forces depth-0 internal single, parallel, and chain runs into background mode an
@@ -46,6 +61,24 @@ index cf58cd500fd0e6efe40a4723773a9eb4b3c36540..812b867fc3b74e00d481316c652c8cab
 +Without a configured value, Pi still applies a five-minute hard timeout to known-fast built-in tools: `read`, `grep`, `find`, `ls`, `edit`, `write`, and `structured_output`. Long-running tools such as `bash`, custom tools, and MCP tools do not get a hard default. They get the normal open-tool attention notice after [`control.activeNoticeAfterMs`](#control) and remain bounded by any configured run-level deadline.
  
  The tool timer tracks each active `toolCallId` separately and never extends the run-level deadline: when the remaining run budget is shorter, the ordinary run-level timeout wins. `contact_supervisor`, `intercom`, and `subagent` are exempt because their legitimate purpose can be to wait for a human, supervisor, or background run. Use hard tool timeouts only for wedge protection; an elapsed timeout is not a mutation-safe boundary. Configured values must be positive integers no greater than `2147483647`; invalid or out-of-range values are rejected with a visible error rather than silently ignored.
+ 
+@@ -580,7 +580,7 @@ When `storeRoot` is omitted, schedules remain at `<cwd>/.pi/subagents/schedules`
+ { "defaultSessionDir": "~/.pi/agent/sessions/subagent/" }
+ ```
+ 
+-Session directory precedence is: `params.sessionDir`, then `config.defaultSessionDir`, then a directory derived from the parent session. Sessions are always enabled. A forked child (`context: "fork"`) follows the same precedence: when `params.sessionDir` or `defaultSessionDir` is set, its copy of the parent session goes to `<dir>/<run id>/forks/<run id>/`, inside the run's own folder; otherwise it goes to `<parent session file without .jsonl>/forks/<run id>/`. A nested fork launched with a `sessionDir` outside `defaultSessionDir` and the parent session's folder can't be resumed, the same as a fresh nested child launched that way.
++Session directory precedence is: `params.sessionDir`, then `config.defaultSessionDir`, then a directory derived from the parent session. Sessions are always enabled. A forked child (`context: "fork"`) follows the same precedence: when `params.sessionDir` or `defaultSessionDir` is set, its copy of the parent session goes to `<dir>/<run id>/run-<index>/`, inside the run's own folder; otherwise it goes to `<parent session file without .jsonl>/forks/<run id>/`. A nested fork launched with a `sessionDir` outside `defaultSessionDir` and the parent session's folder can't be resumed, the same as a fresh nested child launched that way.
+ 
+ ## `singleRunOutputBaseDir`
+ 
+@@ -753,7 +753,7 @@ Controls where subagent artifact files (inputs, outputs, transcripts, metadata)
+ 
+ This preference also controls the default workflow artifact directory used by scripted chaining. `"project"` uses `<cwd>/.pi/subagents/chain-runs/`; the directory keeps its legacy name for compatibility. The default `"session"` and `"temp"` use the user-scoped temp workflow artifact directory.
+ 
+-The `"session"` option uses the same directory that `cleanupAllArtifactDirs` already scans for age-based cleanup, so artifacts are still cleaned up automatically: files older than `artifactConfig.cleanupDays` (default 7, `0` turns cleanup off) are removed, including those in nested folders such as workflow `outputs/`. `handoffs/` and `worktree-diffs/` are kept, because they record worktrees that can be kept longer than that. Temporary workflow artifact directories are cleaned up separately after 24 hours. The same setting covers forked children: each one writes a copy of the parent's session file to the fork folder named under [`defaultSessionDir`](#defaultsessiondir), and once a day at extension load a copy is deleted when nothing has written to it for `cleanupDays` and its async run is not queued or running; the forked child's own artifacts, which live in that folder, go with it. Copies under a per-launch `sessionDir` are not deleted. Resuming a child after its copy is deleted fails with an error that says so.
++The `"session"` option uses the same directory that `cleanupAllArtifactDirs` already scans for age-based cleanup, so artifacts are still cleaned up automatically: files older than `artifactConfig.cleanupDays` (default 7, `0` turns cleanup off) are removed, including those in nested folders such as workflow `outputs/`. `handoffs/` and `worktree-diffs/` are kept, because they record worktrees that can be kept longer than that. Temporary workflow artifact directories are cleaned up separately after 24 hours. Once a day at extension load, this setting also removes idle, non-running fork copies in scanned parent-derived `forks/<run id>` directories and legacy default-directory `forks` layouts; the forked child's own artifacts in that folder go with it. Current copies under a configured `defaultSessionDir` or per-launch `sessionDir` use `run-<index>` and are not covered by this fork-copy sweep. Resuming a child after its copy is deleted fails.
+ 
+ When a project-scoped launch runs from an npm package directory, pi-subagents warns if package settings can include `.pi/subagents/` in the published package. Add `.pi/subagents/` to `.npmignore` (or `.gitignore` when no `.npmignore` exists), use a `files` allowlist that does not include `.pi/subagents/`, or select `"session"` or `"temp"`.
  
 diff --git a/docs/observability.md b/docs/observability.md
 index 824f6d0d98bbc99bb823b5c9d708d9fa64b797d7..14454666d917b4b509c99bedec0be0face6c352b 100644
@@ -119,6 +152,19 @@ index 8b9abb4c02ea79265ad1c9a05f827261e07d3990..090ca48987d8ce0c57504d26e8a14c2f
  export function resolveConfigDefaultTimeoutMs(raw: unknown): number | undefined {
  	if (typeof raw !== "number" || !Number.isInteger(raw) || raw <= 0 || raw > 2_147_483_647) return undefined;
  	return raw;
+diff --git a/src/extension/core-tools.ts b/src/extension/core-tools.ts
+index b0be69a46f9c3df127d90ef75ebc2ebe8968bf57..60a398912d1b6709e5c7a0c87245bca60fac2c56 100644
+--- a/src/extension/core-tools.ts
++++ b/src/extension/core-tools.ts
+@@ -281,7 +281,7 @@ export function coreFronts(options: CoreToolOptions = {}): Front[] {
+ 
+ function forkNote(fork: { sessionBytes: number; folder: string; freeBytes?: number }): string {
+ 	const free = fork.freeBytes === undefined ? "" : `; ${formatByteSize(fork.freeBytes)} free on that disk`;
+-	return `Fork: the child got a copy of this session (${formatByteSize(fork.sessionBytes)}) under ${fork.folder}${free}. Once a forked child is accepted or dropped and won't be resumed, delete its <run id> folder there; never one whose run is still active.`;
++	return `Fork: the child got a copy of this session (${formatByteSize(fork.sessionBytes)}) under ${fork.folder}${free}. Keep copies needed for active runs or later resumption.`;
+ }
+ 
+ /** What the session knows about a launch that its reply should say. */
 diff --git a/src/extension/schemas.ts b/src/extension/schemas.ts
 index 292e70387bc549f92c15e3f2f717ec3a6c6a5524..8b70fbd287d866e4540a1cbc0e00ad2be9204506 100644
 --- a/src/extension/schemas.ts
@@ -281,6 +327,19 @@ index 3918148bf60cc494aeaee2c6eb25d8606fce1d50..b3dd780f9a35dbf5bf2e6f7598d7fd1d
  			path.join(sessionRoot, `run-${idx ?? 0}`);
  		const forkSessionFileForTask: ForkSessionFileForTask = (agentName, idx = 0) => {
  			if (!shouldForkAgent(contextPolicy, agentName)) return undefined;
+diff --git a/src/shared/artifacts.ts b/src/shared/artifacts.ts
+index a0464b76564cefbafbd8fd6927c8f2053d5ab7ed..021701ff3626df777e993b6ecb362c8a9231fc60 100644
+--- a/src/shared/artifacts.ts
++++ b/src/shared/artifacts.ts
+@@ -264,7 +264,7 @@ function removeOldEntry(entryPath: string, cutoff: number): void {
+ 	}
+ }
+ 
+-/** `defaultSessionDir` is the configured, resolved one: launches under it keep fork copies in `<dir>/<run id>/forks/<run id>/`. */
++/** Scans parent-derived and legacy `forks` directories; configured `run-<index>` copies are not swept. */
+ export function cleanupAllArtifactDirs(maxAgeDays: number, defaultSessionDir?: string): void {
+ 	if (maxAgeDays <= 0) return;
+ 
 diff --git a/src/shared/fork-context.ts b/src/shared/fork-context.ts
 index 749fce5a5b56eb57be1bd452ed43ade0e5041a29..85748cfe0af06d61ea9efe249e75523308c74b18 100644
 --- a/src/shared/fork-context.ts
@@ -623,7 +682,7 @@ index ce1e84c9a8c84bc7f2c174a6b84f2dbdfd20869a..69793d7b9710a58637569ea679a5881c
  		await assert.rejects(() => drainOutstandingWork({
  			state: state(),
 diff --git a/test/unit/core-tools.test.ts b/test/unit/core-tools.test.ts
-index 19f3c886d4b35a60cb469fabb878cf9430d603f8..40064faaa0c440da4de7f42306e57dfab8b3e0b6 100644
+index 19f3c886d4b35a60cb469fabb878cf9430d603f8..34ce7c4c3c18d85ac8c4f887bddeb1ba23e0caf7 100644
 --- a/test/unit/core-tools.test.ts
 +++ b/test/unit/core-tools.test.ts
 @@ -407,7 +407,7 @@ describe("the parent session's subagent tools", () => {
@@ -644,15 +703,18 @@ index 19f3c886d4b35a60cb469fabb878cf9430d603f8..40064faaa0c440da4de7f42306e57dfa
  			assert.equal(resumedTimed!.timeoutMs, 7_200_000, resumedTimed!.text);
  		}
  	});
-@@ -541,7 +541,7 @@ describe("the parent session's subagent tools", () => {
+@@ -541,8 +541,10 @@ describe("the parent session's subagent tools", () => {
  		assert.equal(launched!.isError, false, launched!.text);
  		const runId = fs.readdirSync(sessionDir).find((name) => name !== "forks");
  		assert.ok(runId, launched!.text);
 -		const folder = path.join(sessionDir, runId, "forks");
 +		const folder = path.join(sessionDir, runId);
  		assert.ok(launched!.text.split("\n").some((line) => line.startsWith("Fork: the child got a copy of this session (") && (line.includes(` under ${folder};`) || line.includes(` under ${folder}.`))), launched!.text);
++		assert.doesNotMatch(launched!.text, /delete its <run id> folder/);
++		assert.match(launched!.text, /Keep copies needed for active runs or later resumption/);
  	});
  
+ 	it("give a whole workflow the deadline in options.timeoutMs, and run a workflow another extension registered by name", { timeout: 60_000 }, async () => {
 diff --git a/test/unit/fork-context.test.ts b/test/unit/fork-context.test.ts
 index e03258cfb0eaf8a3632c8997742e19d3fac4b764..bdd131f0e1878784948131a7033d82fe3e86148c 100644
 --- a/test/unit/fork-context.test.ts
@@ -704,6 +766,30 @@ index e03258cfb0eaf8a3632c8997742e19d3fac4b764..bdd131f0e1878784948131a7033d82fe
  	it("fails clearly when the parent session file is missing", () => {
  		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-user-only-"));
  		try {
+diff --git a/test/unit/pi-coding-agent-dir.test.ts b/test/unit/pi-coding-agent-dir.test.ts
+index 977bfb652712279e7ad615f97eb165eeb9433caf..dd918b378f7bcba72dfea8f8044ce4fd4ae2f89c 100644
+--- a/test/unit/pi-coding-agent-dir.test.ts
++++ b/test/unit/pi-coding-agent-dir.test.ts
+@@ -282,7 +282,11 @@ Package skill content.
+ 		const finished = `fork-finished-${process.pid}`;
+ 		const recent = `fork-recent-${process.pid}`;
+ 		for (const runId of [finished, recent]) writeFile(copy(runId), "{}\n");
++		const configuredCopy = path.join(defaultSessionDir, `configured-${process.pid}`, "run-0", "child.jsonl");
++		writeFile(configuredCopy, "{}\n");
+ 		const oldTime = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
++		fs.utimesSync(configuredCopy, oldTime, oldTime);
++		fs.utimesSync(path.dirname(configuredCopy), oldTime, oldTime);
+ 		fs.utimesSync(copy(finished), oldTime, oldTime);
+ 		fs.utimesSync(path.dirname(copy(finished)), oldTime, oldTime);
+ 
+@@ -290,6 +294,7 @@ Package skill content.
+ 
+ 		assert.equal(fs.existsSync(path.dirname(copy(finished))), false);
+ 		assert.equal(fs.existsSync(copy(recent)), true);
++		assert.equal(fs.existsSync(configuredCopy), true);
+ 	});
+ 
+ 	it("resolves configured artifact directory preferences", () => {
 diff --git a/test/unit/schemas.test.ts b/test/unit/schemas.test.ts
 index 38c5afe01d5c7b41219b11bda48d38d6fa2d1697..03cbb6cc5cb3a57e414a3662f919b4903e3e0ff9 100644
 --- a/test/unit/schemas.test.ts
