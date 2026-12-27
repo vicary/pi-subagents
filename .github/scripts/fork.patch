@@ -469,7 +469,7 @@ index bf85cc1d48e45b92a41c6dac4752b0a7f40ec232..1680d454a74bc0e6470ea0b29d17edb3
  			assert.equal(fs.existsSync(path.join(tempDir, "feature.txt")), false);
  			assert.equal(status.parallelHandoff?.changedPatches, 1);
 diff --git a/test/integration/single-execution.part-2.test.ts b/test/integration/single-execution.part-2.test.ts
-index 77fa0f833c918130a9b71fc7074aba7d089f1be1..63ab26d5614aab9fe7dc3c822a149a5c8a40164d 100644
+index 77fa0f833c918130a9b71fc7074aba7d089f1be1..121924bb4f954117f915b3a6e6b3c0d4f008b126 100644
 --- a/test/integration/single-execution.part-2.test.ts
 +++ b/test/integration/single-execution.part-2.test.ts
 @@ -9,6 +9,7 @@ import {
@@ -480,7 +480,7 @@ index 77fa0f833c918130a9b71fc7074aba7d089f1be1..63ab26d5614aab9fe7dc3c822a149a5c
  import * as fs from "node:fs";
  import * as path from "node:path";
  import { execFileSync } from "node:child_process";
-@@ -1789,6 +1790,83 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -1789,6 +1790,91 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  		}
  	});
  
@@ -511,7 +511,15 @@ index 77fa0f833c918130a9b71fc7074aba7d089f1be1..63ab26d5614aab9fe7dc3c822a149a5c
 +			.sort()
 +			.flatMap((name) => parseNestedEventRecords(fs.readFileSync(path.join(route.eventSink, name), "utf-8"), route));
 +		try {
-+			fs.writeFileSync(path.join(route.eventSink, ".incomplete.json.tmp"), "incomplete");
++			writeNestedEvent(route, {
++				type: "subagent.nested.completed", ts: Date.now(), parentRunId: route.rootRunId, parentStepIndex: 0,
++				child: { id: "temporary-event", parentRunId: route.rootRunId, parentStepIndex: 0, depth: 1, path: [{ runId: route.rootRunId, stepIndex: 0 }], mode: "single", state: "complete", agent: "echo", agents: ["echo"], startedAt: 1, lastUpdate: 2, steps: [{ agent: "echo", status: "complete" }] },
++			});
++			const temporaryEvent = fs.readdirSync(route.eventSink).find((name) => name.endsWith(".json"));
++			assert.ok(temporaryEvent);
++			fs.renameSync(path.join(route.eventSink, temporaryEvent), path.join(route.eventSink, ".incomplete.json.tmp"));
++			assert.equal(parseNestedEventRecords(fs.readFileSync(path.join(route.eventSink, ".incomplete.json.tmp"), "utf-8"), route).length, 1);
++			assert.deepEqual(terminalRecords(), []);
 +			mockPi.onCall({ output: "nested terminal output" });
 +			const launched = await executor.execute(
 +				"nested-fork-terminal",
@@ -564,7 +572,7 @@ index 77fa0f833c918130a9b71fc7074aba7d089f1be1..63ab26d5614aab9fe7dc3c822a149a5c
  	it("completes no-edit foreground runs independently of task prose and tool capability", async () => {
  		const cleanRepo = path.join(tempDir, "no-edit-clean-repo");
  		fs.mkdirSync(cleanRepo);
-@@ -4411,7 +4489,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -4411,7 +4497,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  		assert.equal(mockPi.callCount(), 0);
  	});
  
@@ -573,7 +581,7 @@ index 77fa0f833c918130a9b71fc7074aba7d089f1be1..63ab26d5614aab9fe7dc3c822a149a5c
  		mockPi.onCall({ output: "package default" });
  		mockPi.onCall({ output: "explicit timeout" });
  		mockPi.onCall({ output: "max runtime alias" });
-@@ -4425,8 +4503,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -4425,8 +4511,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  			undefined,
  			makeMinimalCtx(tempDir),
  		);
@@ -583,7 +591,7 @@ index 77fa0f833c918130a9b71fc7074aba7d089f1be1..63ab26d5614aab9fe7dc3c822a149a5c
  
  		const explicitResult = await defaultExecutor.execute(
  			"foreground-timeout-explicit",
-@@ -4465,7 +4542,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -4465,7 +4550,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  		mockPi.onCall({ output: "agent over config" });
  		mockPi.onCall({ output: "invalid config ignored" });
  
@@ -592,7 +600,7 @@ index 77fa0f833c918130a9b71fc7074aba7d089f1be1..63ab26d5614aab9fe7dc3c822a149a5c
  		const configExecutor = makeExecutor([makeAgent("echo")], { timeoutMs: NINETY_MIN });
  		const configResult = await configExecutor.execute(
  			"config-timeout-default",
-@@ -4496,7 +4573,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -4496,7 +4581,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  		);
  		assert.equal(agentResult.details?.timeoutMs, 4_000);
  
@@ -601,7 +609,7 @@ index 77fa0f833c918130a9b71fc7074aba7d089f1be1..63ab26d5614aab9fe7dc3c822a149a5c
  		const invalidResult = await makeExecutor([makeAgent("echo")], { timeoutMs: -1 }).execute(
  			"config-timeout-invalid",
  			{ agent: "echo", task: "Task", async: false },
-@@ -4504,7 +4581,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
+@@ -4504,7 +4589,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
  			undefined,
  			makeMinimalCtx(tempDir),
  		);
