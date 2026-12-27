@@ -1817,7 +1817,15 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			.sort()
 			.flatMap((name) => parseNestedEventRecords(fs.readFileSync(path.join(route.eventSink, name), "utf-8"), route));
 		try {
-			fs.writeFileSync(path.join(route.eventSink, ".incomplete.json.tmp"), "incomplete");
+			writeNestedEvent(route, {
+				type: "subagent.nested.completed", ts: Date.now(), parentRunId: route.rootRunId, parentStepIndex: 0,
+				child: { id: "temporary-event", parentRunId: route.rootRunId, parentStepIndex: 0, depth: 1, path: [{ runId: route.rootRunId, stepIndex: 0 }], mode: "single", state: "complete", agent: "echo", agents: ["echo"], startedAt: 1, lastUpdate: 2, steps: [{ agent: "echo", status: "complete" }] },
+			});
+			const temporaryEvent = fs.readdirSync(route.eventSink).find((name) => name.endsWith(".json"));
+			assert.ok(temporaryEvent);
+			fs.renameSync(path.join(route.eventSink, temporaryEvent), path.join(route.eventSink, ".incomplete.json.tmp"));
+			assert.equal(parseNestedEventRecords(fs.readFileSync(path.join(route.eventSink, ".incomplete.json.tmp"), "utf-8"), route).length, 1);
+			assert.deepEqual(terminalRecords(), []);
 			mockPi.onCall({ output: "nested terminal output" });
 			const launched = await executor.execute(
 				"nested-fork-terminal",
