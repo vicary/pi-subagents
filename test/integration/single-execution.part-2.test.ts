@@ -1813,9 +1813,11 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		const executor = makeExecutor([makeAgent("echo")], { defaultSessionDir }, false, undefined, false, new Map(), undefined, undefined, createEventBus(), undefined, childRuntime);
 		const ctx = { ...makeMinimalCtx(tempDir), sessionManager: parent };
 		const terminalRecords = () => fs.readdirSync(route.eventSink)
+			.filter((name) => name.endsWith(".json"))
 			.sort()
 			.flatMap((name) => parseNestedEventRecords(fs.readFileSync(path.join(route.eventSink, name), "utf-8"), route));
 		try {
+			fs.writeFileSync(path.join(route.eventSink, ".incomplete.json.tmp"), "incomplete");
 			mockPi.onCall({ output: "nested terminal output" });
 			const launched = await executor.execute(
 				"nested-fork-terminal",
