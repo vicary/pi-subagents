@@ -543,6 +543,8 @@ describe("the parent session's subagent tools", () => {
 		assert.ok(runId, launched!.text);
 		const folder = path.join(sessionDir, runId);
 		assert.ok(launched!.text.split("\n").some((line) => line.startsWith("Fork: the child got a copy of this session (") && (line.includes(` under ${folder};`) || line.includes(` under ${folder}.`))), launched!.text);
+		assert.doesNotMatch(launched!.text, /delete its <run id> folder/);
+		assert.match(launched!.text, /Keep copies needed for active runs or later resumption/);
 	});
 
 	it("give a whole workflow the deadline in options.timeoutMs, and run a workflow another extension registered by name", { timeout: 60_000 }, async () => {

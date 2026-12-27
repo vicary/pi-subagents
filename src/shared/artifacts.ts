@@ -264,7 +264,7 @@ function removeOldEntry(entryPath: string, cutoff: number): void {
 	}
 }
 
-/** `defaultSessionDir` is the configured, resolved one: launches under it keep fork copies in `<dir>/<run id>/forks/<run id>/`. */
+/** Scans parent-derived and legacy `forks` directories; configured `run-<index>` copies are not swept. */
 export function cleanupAllArtifactDirs(maxAgeDays: number, defaultSessionDir?: string): void {
 	if (maxAgeDays <= 0) return;
 
