@@ -1,8 +1,8 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index b7ecfc26035723413190568abfbf9e13440fc65b..907ef1f768d2c191112869c9c6ca595fa05a5584 100644
+index 2a5bd2393564a5da5216cb791e46555780861261..679589c4b5632158411ae75cd412a09394268293 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -8,6 +8,8 @@
+@@ -11,6 +11,8 @@
  
  ## [0.91.0] - 2026-12-20
  
@@ -12,10 +12,10 @@ index b7ecfc26035723413190568abfbf9e13440fc65b..907ef1f768d2c191112869c9c6ca595f
  
  - Your agent gets nine small tools in place of 0.90's one large tool and its skill. Once it delegates, it carries less than a third of the context it did, with every feature kept; rarely used features such as schedules and missions load through Pi's tool search only when needed. If your AGENTS.md, prompts or permission rules name `subagent` or load the `pi-subagents` skill, see the **Breaking** entry under Changed.
 diff --git a/docs/agents.md b/docs/agents.md
-index db6c369533cc2bdf9ac1fec2ebcfed2b8471ce97..0bb92fbf3c80d8a69299395280eee81211d22f8c 100644
+index ce67b5936efe07fc67930c5fb68ba449e8798cbe..52b98126b2d8e5d0e333b5a0a00fe19261f16dbe 100644
 --- a/docs/agents.md
 +++ b/docs/agents.md
-@@ -508,7 +508,7 @@ Field notes:
+@@ -510,7 +510,7 @@ Field notes:
  | `defaultProgress` | Maintain `progress.md`. |
  | `async` | Default a single-agent launch to background (`true`) or foreground (`false`) when the call omits `async`. Explicit call values and `forceTopLevelAsync` win. |
  | `launcher` | Name of a [`runnerLaunchers`](configuration.md#runnerlaunchers) entry that wraps this agent's background runner, such as a sandbox command. Names only; the command itself is defined in user config. See [Sandboxing background children with a launcher](#sandboxing-background-children-with-a-launcher). |
@@ -92,7 +92,7 @@ index 824f6d0d98bbc99bb823b5c9d708d9fa64b797d7..14454666d917b4b509c99bedec0be0fa
  A foreground child is a pi session created inside the parent Pi process, not a second `pi` process. A run timeout, tool timeout, interrupt, or stop aborts the child session and disposes it. Detach keeps the session running inside the parent and publishes the same receipt and completion notification as before.
  
 diff --git a/docs/tool-reference.md b/docs/tool-reference.md
-index 2f6ed72bd6aa98a3a9f300e2305c2b36e050fbc9..c3eed631d898f9bb60653bda4333f751ba0d5e11 100644
+index 192a4082d941ad49d308428fffbb33e6a8ebc328..b2b7291f4dfa2da3b6390dbf8093ecf413221a38 100644
 --- a/docs/tool-reference.md
 +++ b/docs/tool-reference.md
 @@ -52,7 +52,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: {
@@ -105,7 +105,7 @@ index 2f6ed72bd6aa98a3a9f300e2305c2b36e050fbc9..c3eed631d898f9bb60653bda4333f751
  | `options` | object | - | Rare launch fields: the table below. An unknown key is refused. |
  
 diff --git a/docs/workflows.md b/docs/workflows.md
-index 4e5dba63495cb4b1200bcc59237ff2650fcf70ae..d5491b5f1632c0f0827d9eef8d7c817c80a205b3 100644
+index 8cde0febc554b0e5a95c2f078f296a33dc21b0da..08344f0ad78f26d7fda0b7d4d77b7bc78d410229 100644
 --- a/docs/workflows.md
 +++ b/docs/workflows.md
 @@ -475,7 +475,7 @@ known, or for explicit emergency hotfix lanes.
@@ -233,7 +233,7 @@ index 721f9171348c9a965740a84fb54f6ad505c9a618..d33f1a8c2c92aea67d834d9a7aada0a1
  				throw new Error(`Auto-drain timed out after ${timeoutMs}ms with background work still active in session '${sessionId}'.`);
  			}
 diff --git a/src/runs/foreground/subagent-executor.ts b/src/runs/foreground/subagent-executor.ts
-index 3918148bf60cc494aeaee2c6eb25d8606fce1d50..b3dd780f9a35dbf5bf2e6f7598d7fd1dfbf579e7 100644
+index 14f28aa952799853b5f564ff1a3cc43e8813d82f..2960ae8159056d20963725560f9370f60c12ce7c 100644
 --- a/src/runs/foreground/subagent-executor.ts
 +++ b/src/runs/foreground/subagent-executor.ts
 @@ -51,7 +51,7 @@ import {
