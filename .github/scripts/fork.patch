@@ -12,10 +12,10 @@ index 2a5bd2393564a5da5216cb791e46555780861261..679589c4b5632158411ae75cd412a093
  
  - Your agent gets nine small tools in place of 0.90's one large tool and its skill. Once it delegates, it carries less than a third of the context it did, with every feature kept; rarely used features such as schedules and missions load through Pi's tool search only when needed. If your AGENTS.md, prompts or permission rules name `subagent` or load the `pi-subagents` skill, see the **Breaking** entry under Changed.
 diff --git a/docs/agents.md b/docs/agents.md
-index ce67b5936efe07fc67930c5fb68ba449e8798cbe..52b98126b2d8e5d0e333b5a0a00fe19261f16dbe 100644
+index fa4424c529ef1b6a2a30f9948029c52b37d7d8a1..e25e0c63edc8afcffd04c29ee52ed42c6429e786 100644
 --- a/docs/agents.md
 +++ b/docs/agents.md
-@@ -510,7 +510,7 @@ Field notes:
+@@ -512,7 +512,7 @@ Field notes:
  | `defaultProgress` | Maintain `progress.md`. |
  | `async` | Default a single-agent launch to background (`true`) or foreground (`false`) when the call omits `async`. Explicit call values and `forceTopLevelAsync` win. |
  | `launcher` | Name of a [`runnerLaunchers`](configuration.md#runnerlaunchers) entry that wraps this agent's background runner, such as a sandbox command. Names only; the command itself is defined in user config. See [Sandboxing background children with a launcher](#sandboxing-background-children-with-a-launcher). |
@@ -92,7 +92,7 @@ index 824f6d0d98bbc99bb823b5c9d708d9fa64b797d7..14454666d917b4b509c99bedec0be0fa
  A foreground child is a pi session created inside the parent Pi process, not a second `pi` process. A run timeout, tool timeout, interrupt, or stop aborts the child session and disposes it. Detach keeps the session running inside the parent and publishes the same receipt and completion notification as before.
  
 diff --git a/docs/tool-reference.md b/docs/tool-reference.md
-index 192a4082d941ad49d308428fffbb33e6a8ebc328..b2b7291f4dfa2da3b6390dbf8093ecf413221a38 100644
+index 4f91133db3beab03f02e51b35111e9f85e35188b..1621f926ac69430c1b655d1875d0177c5ff589b5 100644
 --- a/docs/tool-reference.md
 +++ b/docs/tool-reference.md
 @@ -52,7 +52,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: {
@@ -233,7 +233,7 @@ index 721f9171348c9a965740a84fb54f6ad505c9a618..d33f1a8c2c92aea67d834d9a7aada0a1
  				throw new Error(`Auto-drain timed out after ${timeoutMs}ms with background work still active in session '${sessionId}'.`);
  			}
 diff --git a/src/runs/foreground/subagent-executor.ts b/src/runs/foreground/subagent-executor.ts
-index 14f28aa952799853b5f564ff1a3cc43e8813d82f..2960ae8159056d20963725560f9370f60c12ce7c 100644
+index 9c9109df0aacb256d102532cd352fde33a1c66e2..27b57ae889692a5bd6c8cd17a89a141f134e99ca 100644
 --- a/src/runs/foreground/subagent-executor.ts
 +++ b/src/runs/foreground/subagent-executor.ts
 @@ -51,7 +51,7 @@ import {
@@ -245,7 +245,7 @@ index 14f28aa952799853b5f564ff1a3cc43e8813d82f..2960ae8159056d20963725560f9370f6
  import { updateActiveRunIndex } from "../background/active-run-index.ts";
  import { steeringReceipt } from "../background/steering.ts";
  import type { WaitExecute } from "../background/wait-tool.ts";
-@@ -3291,8 +3291,6 @@ function validateLaunchOutputSchemaOverrides(params: SubagentParamsLike): string
+@@ -3290,8 +3290,6 @@ function validateLaunchOutputSchemaOverrides(params: SubagentParamsLike): string
  	return undefined;
  }
  
@@ -254,7 +254,7 @@ index 14f28aa952799853b5f564ff1a3cc43e8813d82f..2960ae8159056d20963725560f9370f6
  /**
   * Maximum delay a Node.js timer accepts. Values above the 32-bit signed integer
   * ceiling overflow `setTimeout`, which silently clamps the delay to ~1ms and
-@@ -3331,19 +3329,18 @@ export function resolveForegroundTimeout(params: SubagentParamsLike, defaultTime
+@@ -3330,19 +3328,18 @@ export function resolveForegroundTimeout(params: SubagentParamsLike, defaultTime
  
  /**
   * Resolve the effective launch timeout for a single-agent run, applying the
@@ -279,7 +279,7 @@ index 14f28aa952799853b5f564ff1a3cc43e8813d82f..2960ae8159056d20963725560f9370f6
  	return resolveForegroundTimeout(params, defaultTimeoutMs);
  }
  
-@@ -5921,7 +5918,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -5920,7 +5917,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  				const overflowError = timerDelayOverflowError(name, value);
  				if (overflowError) return buildRequestedModeError(requestParams, overflowError);
  			}
@@ -288,7 +288,7 @@ index 14f28aa952799853b5f564ff1a3cc43e8813d82f..2960ae8159056d20963725560f9370f6
  			const workflowUsageBudget = validateUsageBudgetConfig(requestParams.usageBudget ?? deps.config.usageBudget, requestParams.usageBudget ? "usageBudget" : "config.usageBudget");
  			if (workflowUsageBudget.error) return buildRequestedModeError(requestParams, workflowUsageBudget.error);
  			const workflowCwd = resolveRequestedCwd(parentCwd, requestParams.cwd);
-@@ -8156,6 +8153,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -8167,6 +8164,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  		// blocks are stripped from the inherited transcript by the resolver (they are bound
  		// to the parent session), which is not a reason to disable the child's own reasoning.
  		let sessionRunId: string | undefined;
@@ -296,7 +296,7 @@ index 14f28aa952799853b5f564ff1a3cc43e8813d82f..2960ae8159056d20963725560f9370f6
  		let forkSessionsDir: string | undefined;
  		try {
  			assertLaunchableAgentsAllowedBeforeFork();
-@@ -8171,7 +8169,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -8182,7 +8180,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  						if (!sessionRunId) throw new Error("A fork session was requested before the launch's run id was assigned.");
  						return sessionRunId;
  					},
@@ -307,7 +307,7 @@ index 14f28aa952799853b5f564ff1a3cc43e8813d82f..2960ae8159056d20963725560f9370f6
  				},
  			);
  			prepareForkSessionForIndex = forkContextResolver.prepareSessionForIndex;
-@@ -8306,7 +8306,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -8317,7 +8317,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  		}
  		// With a configured session directory, fork copies go inside this run's own root, which the
  		// fleet, the inspector and fork cleanup already read; otherwise they stay next to the parent session.
@@ -316,7 +316,7 @@ index 14f28aa952799853b5f564ff1a3cc43e8813d82f..2960ae8159056d20963725560f9370f6
  		try {
  			fs.mkdirSync(sessionRoot, { recursive: true });
  		} catch (error) {
-@@ -8318,7 +8318,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -8329,7 +8329,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  				contextPolicy.contextSummary,
  			);
  		}
