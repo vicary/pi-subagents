@@ -1,8 +1,8 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 01f5a89e125aca04e0c328ba7961153512e86a96..aa48743e605a0d07f5addb0550229b690184652d 100644
+index 3640cef7079b203c84208adfc5c550bb7b24fd36..e51cecd9446084ea3d7d3564032b7fbb8246a6ba 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -52,6 +52,8 @@
+@@ -53,6 +53,8 @@
  
  ## [0.91.0] - 2026-12-20
  
