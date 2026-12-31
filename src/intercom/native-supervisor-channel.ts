@@ -680,6 +680,7 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 	dispose: () => void;
 	pending: Map<string, PendingSupervisorRequest>;
 	getSupervisorRequestState: (event: ControlEvent) => SupervisorRequestState;
+	answeredSupervisorCall: NonNullable<SubagentState["answeredSupervisorCall"]>;
 	runParentAction: ParentAction;
 } {
 	const watch = deps.watch ?? fs.watch;
@@ -1161,5 +1162,8 @@ export function createNativeSupervisorChannel(pi: ExtensionAPI, state: SubagentS
 		},
 		pending,
 		getSupervisorRequestState,
+		answeredSupervisorCall: (runId, agent, index, toolStartedAt) => [...endedRequests.values()].some(({ request, lifecycle }) =>
+			lifecycle === "resolved" && request.runId === runId && request.agent === agent
+			&& request.childIndex === index && request.createdAt >= toolStartedAt),
 	};
 }

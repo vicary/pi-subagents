@@ -12,6 +12,20 @@ describe("child lifecycle final drain", () => {
 		});
 	}
 
+	it("keeps only the terminal overflow recovery error until work resumes", () => {
+		const state: ChildLifecycleState = { compactionRetryActive: false };
+		const failure = { type: "compaction_end", reason: "overflow", willRetry: false, aborted: false, errorMessage: "summary truncated" };
+		for (const event of [{ ...failure, reason: "threshold" }, { ...failure, aborted: true }, { ...failure, willRetry: true }]) {
+			projectChildLifecycle(event, false, state);
+			assert.equal(state.overflowRecoveryError, undefined);
+		}
+		projectChildLifecycle(failure, false, state);
+		projectChildLifecycle({ type: "agent_settled" }, false, state);
+		assert.equal(state.overflowRecoveryError, failure.errorMessage);
+		projectChildLifecycle({ type: "turn_start" }, false, state);
+		assert.equal(state.overflowRecoveryError, undefined);
+	});
+
 	it("does not drain compaction settlement before its retry starts", () => {
 		const state: ChildLifecycleState = { compactionRetryActive: false };
 		assert.equal(projectChildLifecycle({ type: "compaction_end", willRetry: true }, false, state), "cancel-drain");
@@ -22,9 +36,10 @@ describe("child lifecycle final drain", () => {
 	});
 
 	it("still drains a final message or settled session without resumed work", () => {
-		assert.equal(projectChildLifecycle({ type: "message_end" }, true), "start-drain");
-		assert.equal(projectChildLifecycle({ type: "agent_settled" }), "start-drain");
-		assert.equal(projectChildLifecycle({ type: "message_update" }), "none");
+		const state: ChildLifecycleState = { compactionRetryActive: false };
+		assert.equal(projectChildLifecycle({ type: "message_end" }, true, state), "start-drain");
+		assert.equal(projectChildLifecycle({ type: "agent_settled" }, false, state), "start-drain");
+		assert.equal(projectChildLifecycle({ type: "message_update" }, false, state), "none");
 	});
 
 	it("cancels the final drain on a plain agent_end", () => {

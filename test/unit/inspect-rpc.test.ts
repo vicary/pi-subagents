@@ -18,8 +18,9 @@ import { writeAsyncResultFile } from "../../src/runs/background/result-files.ts"
 import { recordWaitCompletion } from "../../src/runs/background/wait-completions.ts";
 import { completionArchivePath, completionReplayPath } from "../../src/runs/background/completion-replay.ts";
 import { formatOutputArtifactContent } from "../../src/shared/artifacts.ts";
-import type { SubagentState } from "../../src/shared/types.ts";
+import { TEMP_ROOT_DIR, type ForegroundResumeChild, type ForegroundRunControl, type NestedRunSummary, type SubagentState } from "../../src/shared/types.ts";
 import { recordSessionReplacement } from "../../src/shared/session-succession.ts";
+import { createNestedRoute, writeNestedEvent } from "../../src/runs/shared/nested-events.ts";
 
 const SESSION_ID = "session-current";
 
@@ -92,6 +93,47 @@ function makeDeps(root: string, resultsDir: string, state?: SubagentState): Insp
 const userMessage = (text: string) => ({ role: "user", content: text });
 const assistantMessage = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] });
 const toolCallMessage = (name: string, args: unknown) => ({ role: "assistant", content: [{ type: "toolCall", name, arguments: args }] });
+
+function inspect(root: string, state: SubagentState, asyncId: string, request: { childId?: string; lines?: number } = {}) {
+	return buildInspectReply({ requestId: "r-1", asyncId, ...request }, makeDeps(root, path.join(root, "results"), state));
+}
+
+function writeSession(file: string, ...messages: unknown[]): string {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, messages.map((message) => `${JSON.stringify({ message })}\n`).join(""), "utf-8");
+	return file;
+}
+
+function rememberForeground(state: SubagentState, runId: string, child: Partial<ForegroundResumeChild>, sessionId = SESSION_ID): void {
+	state.foregroundRuns!.set(runId, { runId, mode: "single", cwd: state.trustedSessionRoots![0]!, sessionId, updatedAt: 200, children: [{ agent: "worker", index: 0, status: "completed", ...child }] });
+}
+
+function addControl(state: SubagentState, runId: string, control: Partial<ForegroundRunControl>): void {
+	state.foregroundControls.set(runId, { runId, sessionId: SESSION_ID, mode: "single", startedAt: 100, updatedAt: 200, ...control });
+}
+
+function nestedForegroundSummary(rootRunId: string, id: string, sessionFile: string, state: "running" | "complete" = "complete"): NestedRunSummary {
+	return {
+		id, rootRunId, parentRunId: rootRunId, depth: 1, mode: "single", state, agent: "worker", sessionFile,
+		path: [{ runId: rootRunId, agent: "maestro" }, { runId: id, agent: "worker" }],
+		steps: [{ agent: "worker", status: state, sessionFile }],
+	};
+}
+
+/** A live foreground run whose nested route reports one foreground child, with its session under `<sessionRoot>/<id>/run-0`. */
+function addNestedForegroundChild(state: SubagentState, sessionRoot: string, rootRunId: string, id: string, child: { messages?: unknown[]; sessionName?: string; running?: boolean }) {
+	const sessionFile = path.join(sessionRoot, id, "run-0", "session.jsonl");
+	if (child.messages) writeSession(sessionFile, ...child.messages);
+	const route = createNestedRoute(rootRunId);
+	writeNestedEvent(route, {
+		type: child.running ? "subagent.nested.started" : "subagent.nested.completed",
+		ts: 200,
+		parentRunId: rootRunId,
+		child: { ...nestedForegroundSummary(rootRunId, id, sessionFile, child.running ? "running" : "complete"), ...(child.sessionName ? { sessionName: child.sessionName } : {}) },
+	});
+	addControl(state, rootRunId, { nestedRoute: route });
+	return { route, sessionFile };
+}
 
 describe("inspect-rpc request parsing", () => {
 	it("parses positional args and --lines", () => {
@@ -752,5 +794,251 @@ describe("inspect-rpc command surface", () => {
 		const parsed = JSON.parse(lines[0]!.slice(INSPECT_WIDGET_PREFIX.length));
 		assert.equal(parsed.kind, INSPECT_REPLY_KIND);
 		assert.equal(parsed.requestId, "r13");
+	});
+});
+
+describe("inspect-rpc foreground and nested foreground runs", () => {
+	it("inspects an owned completed foreground run without leaking paths", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-fg-owned-"));
+		const sessionFile = writeSession(path.join(root, "fg-1-session.jsonl"), userMessage("Inspect foreground task"), toolCallMessage("read", { path: "README.md" }), assistantMessage("Checked README.\n\n```acceptance-report\n{\"criteriaSatisfied\":[]}\n```"));
+		const state = makeState(root);
+		rememberForeground(state, "fg-1", { agent: "reviewer", sessionName: "reviewer: docs", context: "fresh", sessionFile, finalOutput: "Checked README." });
+		const reply = inspect(root, state, "fg-1");
+		assert.equal(reply.error, undefined);
+		assert.equal(reply.asyncId, "fg-1");
+		assert.equal(reply.status, "complete");
+		assert.equal(reply.label, "reviewer: docs");
+		assert.equal(reply.task, "Inspect foreground task");
+		assert.equal(reply.finalOutput, "Checked README.");
+		assert.deepEqual(reply.messages?.map((message) => message.kind), ["text", "toolCall", "text"]);
+		assert.equal(reply.messages?.at(-1)?.text, "Checked README.");
+		assert.equal(JSON.stringify(reply).includes(root), false);
+		assert.deepEqual(inspect(root, state, "fg-1", { childId: "step:0" }), { ...reply, childId: "step:0" });
+	});
+
+	it("inspects a live owned foreground run and omits finalOutput while running", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-fg-live-"));
+		const sessionFile = writeSession(path.join(root, "fg-live-session.jsonl"), userMessage("Live task"), toolCallMessage("grep", { pattern: "foo" }));
+		const state = makeState(root);
+		for (const [runId, context, task] of [["fg-live", "fresh", "Live task"], ["fg-live-fork", "fork", undefined], ["fg-live-unknown", undefined, undefined]] as const) {
+			addControl(state, runId, { currentAgent: "worker", activeChildren: new Map([[0, { index: 0, agent: "worker", ...(context ? { context } : {}), sessionFile, startedAt: 100, updatedAt: 150 }]]) });
+			const reply = inspect(root, state, runId);
+			assert.equal(reply.error, undefined, runId);
+			assert.equal(reply.status, "running", runId);
+			assert.equal(reply.task, task, runId);
+			assert.equal(reply.finalOutput, undefined, runId);
+			assert.deepEqual(reply.messages?.map((message) => message.kind), ["text", "toolCall"], runId);
+		}
+	});
+
+	it("omits file-only finalOutput and strips saved-output path references from foreground replies", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-fg-saved-"));
+		const savedOutputPath = path.join(root, "out", "report.md");
+		const state = makeState(root);
+		for (const [runId, outputMode, finalOutput, expected] of [
+			["fg-file-only", "file-only", `Output saved to: ${savedOutputPath} (42 B, 2 lines). Read this file if needed.`, undefined],
+			["fg-inline-saved", "inline", `Inline summary.\n\nOutput saved to: ${savedOutputPath} (15 B, 1 line). Read this file if needed.`, "Inline summary."],
+		] as const) {
+			rememberForeground(state, runId, { context: "fresh", outputMode, savedOutputPath, finalOutput });
+			const reply = inspect(root, state, runId);
+			assert.equal(reply.error, undefined, runId);
+			assert.equal(reply.finalOutput, expected, runId);
+			assert.equal(JSON.stringify(reply).includes(root), false, runId);
+		}
+	});
+
+	it("rejects foreign foreground runs in both foregroundControls and foregroundRuns", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-fg-foreign-"));
+		const sessionFile = writeSession(path.join(root, "fg-foreign-session.jsonl"), userMessage("Secret task"));
+		const state = makeState(root);
+		addControl(state, "fg-live-foreign", { sessionId: "session-other", activeChildren: new Map([[0, { index: 0, agent: "worker", sessionFile, startedAt: 100, updatedAt: 150 }]]) });
+		rememberForeground(state, "fg-done-foreign", { sessionFile, finalOutput: "Secret answer" }, "session-other");
+		for (const runId of ["fg-live-foreign", "fg-done-foreign"]) {
+			const reply = inspect(root, state, runId);
+			assert.equal(reply.error?.code, "foreign_session", runId);
+			assert.equal(reply.messages, undefined, runId);
+			assert.equal(reply.task, undefined, runId);
+			assert.equal(reply.finalOutput, undefined, runId);
+		}
+	});
+
+	it("inspects a nested foreground single child through its nested route and parent childId", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-nested-fg-"));
+		const nestedId = "nested-fg-1";
+		const state = makeState(root);
+		const { route } = addNestedForegroundChild(state, root, "root-fg-1", nestedId, {
+			sessionName: "reviewer: verify",
+			messages: [userMessage("Check source claim"), toolCallMessage("read", { path: "src/index.ts" }), assistantMessage("Source matches docs.\n\n```acceptance-report\n{\"criteriaSatisfied\":[]}\n```")],
+		});
+
+		const directReply = inspect(root, state, nestedId);
+		assert.equal(directReply.error, undefined);
+		assert.equal(directReply.asyncId, nestedId);
+		assert.equal(directReply.status, "complete");
+		assert.equal(directReply.label, "reviewer: verify");
+		assert.equal(directReply.task, undefined);
+		assert.equal(directReply.finalOutput, "Source matches docs.");
+		assert.deepEqual(directReply.messages?.map((message) => message.kind), ["text", "toolCall", "text"]);
+		assert.equal(directReply.messages?.at(-1)?.text, "Source matches docs.");
+		assert.equal(JSON.stringify(directReply).includes(root), false);
+
+		// Parent lookup reads the live nestedRoute even when control.nestedChildren is stale/absent.
+		const viaParentReply = inspect(root, state, "root-fg-1", { childId: nestedId });
+		assert.equal(viaParentReply.error, undefined);
+		assert.equal(viaParentReply.asyncId, nestedId);
+		assert.equal(viaParentReply.finalOutput, "Source matches docs.");
+
+		// Parent lookup keeps working through retained routes after the foreground parent finishes.
+		state.foregroundControls.delete("root-fg-1");
+		rememberForeground(state, "root-fg-1", { agent: "maestro", context: "fresh", finalOutput: "Done." });
+		state.retainedNestedLookupRoutes = { sessionId: SESSION_ID, routes: new Map([["root-fg-1", route]]) };
+		const viaCompletedParent = inspect(root, state, "root-fg-1", { childId: nestedId });
+		assert.equal(viaCompletedParent.error, undefined);
+		assert.equal(viaCompletedParent.asyncId, nestedId);
+		assert.equal(viaCompletedParent.finalOutput, "Source matches docs.");
+
+		const foreignState = makeState(root, "session-other");
+		addControl(foreignState, "root-fg-1", { nestedRoute: route });
+		const foreignNestedReply = inspect(root, foreignState, nestedId);
+		assert.equal(foreignNestedReply.error?.code, "foreign_session");
+		assert.equal(foreignNestedReply.messages, undefined);
+		assert.equal(foreignNestedReply.finalOutput, undefined);
+	});
+
+	it("preserves full multi-part finalOutput when --lines is smaller than the terminal message", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-nested-lines-"));
+		const state = makeState(root);
+		const { sessionFile } = addNestedForegroundChild(state, root, "root-fg-multipart", "nested-fg-multipart", {
+			messages: [userMessage("Check parts"), { role: "assistant", content: [{ type: "text", text: "part one" }, { type: "text", text: "part two" }] }],
+		});
+		rememberForeground(state, "fg-multipart", { context: "fresh", sessionFile });
+		for (const runId of ["nested-fg-multipart", "fg-multipart"]) {
+			const reply = inspect(root, state, runId, { lines: 1 });
+			assert.equal(reply.error, undefined, runId);
+			assert.equal(reply.messages?.length, 1, runId);
+			assert.equal(reply.finalOutput, "part one\npart two", runId);
+		}
+	});
+
+	it("inspects a nested foreground child under an async parent via childId", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-async-nested-fg-"));
+		const nestedId = "nested-under-async-1";
+		const sessionFile = writeSession(path.join(root, nestedId, "run-0", "session.jsonl"), userMessage("Inspect under async parent"), assistantMessage("Async parent child reply."));
+		const { resultsDir } = makeRun(root, {
+			runId: "async-parent-1",
+			mode: "single",
+			steps: [{ agent: "maestro", status: "complete", startedAt: 100, endedAt: 200, children: [nestedForegroundSummary("async-parent-1", nestedId, sessionFile)] }],
+		});
+		const reply = buildInspectReply({ requestId: "r-async-nested-fg", asyncId: "async-parent-1", childId: nestedId }, makeDeps(root, resultsDir));
+		assert.equal(reply.error, undefined);
+		assert.equal(reply.asyncId, nestedId);
+		assert.equal(reply.status, "complete");
+		assert.equal(reply.task, undefined);
+		assert.equal(reply.finalOutput, "Async parent child reply.");
+		assert.equal(JSON.stringify(reply).includes(root), false);
+	});
+
+	it("allows inspecting a running nested foreground child before its session file exists", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-nested-pending-"));
+		const state = makeState(root);
+		addNestedForegroundChild(state, root, "root-fg-pending", "nested-fg-pending", { running: true });
+		const reply = inspect(root, state, "nested-fg-pending");
+		assert.equal(reply.error, undefined);
+		assert.equal(reply.status, "running");
+		assert.equal(reply.messages, undefined);
+		assert.equal(reply.finalOutput, undefined);
+	});
+
+	it("refuses foreground and nested foreground session paths outside trusted roots without leaking paths", () => {
+		const trustedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-trusted-"));
+		const outsideRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-outside-"));
+		const state = makeState(trustedRoot);
+		rememberForeground(state, "fg-outside", { sessionFile: writeSession(path.join(outsideRoot, "fg-outside-session.jsonl"), userMessage("Outside secret"), assistantMessage("Leaked answer")) });
+		addNestedForegroundChild(state, outsideRoot, "root-outside-1", "nested-fg-outside", { messages: [userMessage("Outside nested secret")] });
+		for (const [runId, code] of [["fg-outside", undefined], ["nested-fg-outside", "internal"]] as const) {
+			const reply = inspect(trustedRoot, state, runId);
+			assert.equal(reply.error?.code, code, runId);
+			assert.equal(reply.messages, undefined, runId);
+			assert.equal(reply.task, undefined, runId);
+			assert.equal(reply.finalOutput, undefined, runId);
+			assert.equal(JSON.stringify(reply).includes(outsideRoot), false, runId);
+		}
+	});
+
+	it("inspects a nested foreground child whose trusted session root is a symlink", () => {
+		const base = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-nested-link-"));
+		const realRoot = path.join(base, "real");
+		const linkRoot = path.join(base, "link");
+		fs.mkdirSync(realRoot);
+		// A junction needs no privilege on Windows; other platforms ignore the type.
+		fs.symlinkSync(realRoot, linkRoot, "junction");
+		const state = makeState(linkRoot);
+		addNestedForegroundChild(state, linkRoot, "root-fg-link", "nested-fg-link", { messages: [userMessage("Check through link"), assistantMessage("Read through the link.")] });
+		const reply = inspect(linkRoot, state, "nested-fg-link");
+		assert.equal(reply.error, undefined);
+		assert.equal(reply.finalOutput, "Read through the link.");
+		assert.deepEqual(reply.messages?.map((message) => message.text), ["Check through link", "Read through the link."]);
+		const serialized = JSON.stringify(reply);
+		assert.equal(serialized.includes(base), false);
+		assert.equal(serialized.includes(fs.realpathSync(base)), false);
+		// The status snapshot names the nested run's only step `step:0`.
+		assert.deepEqual(inspect(linkRoot, state, "nested-fg-link", { childId: "step:0" }), { ...reply, childId: "step:0" });
+	});
+
+	it("reconciles a nested async child reached through a foreground parent into the root's nested results, after checking its owner", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inspect-fg-nested-async-"));
+		const resultsDir = path.join(root, "results");
+		const route = createNestedRoute("root-fg-async");
+		const writeChild = (nestedId: string, sessionId: string): string => {
+			const asyncDir = path.join(TEMP_ROOT_DIR, "nested-subagent-runs", "root-fg-async", nestedId);
+			fs.mkdirSync(asyncDir, { recursive: true });
+			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
+				runId: nestedId,
+				sessionId,
+				mode: "single",
+				state: "running",
+				pid: 54321,
+				startedAt: 150,
+				lastUpdate: 150,
+				steps: [{ agent: "worker", status: "running", startedAt: 150 }],
+			}, null, 2), "utf-8");
+			writeNestedEvent(route, {
+				type: "subagent.nested.updated",
+				ts: 150,
+				parentRunId: "root-fg-async",
+				child: {
+					id: nestedId,
+					parentRunId: "root-fg-async",
+					depth: 1,
+					path: [{ runId: "root-fg-async", agent: "maestro" }, { runId: nestedId, agent: "worker" }],
+					mode: "single",
+					state: "running",
+					agent: "worker",
+					asyncDir,
+					pid: 54321,
+					lastUpdate: 150,
+				},
+			});
+			return asyncDir;
+		};
+		const foreignDir = writeChild("nested-async-foreign", "session-other");
+		const state = makeState(root);
+		addControl(state, "root-fg-async", { nestedRoute: route });
+		const deps: InspectDeps = { ...makeDeps(root, resultsDir, state), kill: () => { throw Object.assign(new Error("ESRCH"), { code: "ESRCH" }); }, now: () => 500 };
+
+		const foreignStatus = fs.readFileSync(path.join(foreignDir, "status.json"), "utf-8");
+		const foreignReply = buildInspectReply({ requestId: "r-fg-async-foreign", asyncId: "root-fg-async", childId: "nested-async-foreign" }, deps);
+		assert.equal(foreignReply.error?.code, "foreign_session");
+		assert.equal(fs.readFileSync(path.join(foreignDir, "status.json"), "utf-8"), foreignStatus);
+		assert.equal(fs.existsSync(path.join(resultsDir, "nested-async-foreign.json")), false);
+
+		writeChild("nested-async-owned", SESSION_ID);
+		const ownedReply = buildInspectReply({ requestId: "r-fg-async-owned", asyncId: "root-fg-async", childId: "nested-async-owned" }, deps);
+		assert.equal(ownedReply.error, undefined);
+		assert.equal(ownedReply.asyncId, "nested-async-owned");
+		assert.equal(ownedReply.status, "failed");
+		assert.equal(fs.existsSync(path.join(resultsDir, "nested", "root-fg-async", "nested-async-owned.json")), true);
+		assert.equal(fs.existsSync(path.join(resultsDir, "nested-async-owned.json")), false);
+		assert.equal(JSON.stringify(ownedReply).includes(TEMP_ROOT_DIR), false);
 	});
 });

@@ -4,12 +4,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { editableAgentConfig, handleCreate, handleList, handleManagementAction, handleUpdate } from "../../src/agents/agent-management.ts";
-import { discoverAgents, EXTRA_AGENT_DIRS_ENV } from "../../src/agents/agents.ts";
+import { discoverAgents, discoverAgentsAll, EXTRA_AGENT_DIRS_ENV } from "../../src/agents/agents.ts";
 import { registerAgent } from "../../src/api/agents.ts";
 import { EXTERNAL_JOB_PROVIDER_REGISTRY_KEY, registerExternalJobProvider } from "../../src/api/external-job-provider.ts";
 import { clearSkillCache } from "../../src/agents/skills.ts";
 import { PI_CODING_AGENT_PACKAGE_ROOT_ENV } from "../../src/shared/utils.ts";
 import { openSubagentsAdmin } from "../../src/slash/subagents-admin.ts";
+import { resolveSubagentModelOverride } from "../../src/runs/shared/model-resolution.ts";
+import { resolveModelScopesForAgent } from "../../src/runs/shared/model-scope.ts";
 
 let tempDir = "";
 let oldAgentDir: string | undefined;
@@ -815,7 +817,7 @@ Advise only.
 		const filePath = path.join(tempDir, ".pi", "agents", "thinker.md");
 		const created = handleCreate({ config: { name: "thinker", description: "Think", scope: "project", thinking: "hgih" } }, ctx);
 		assert.equal(created.isError, true);
-		assert.match(readText(created), /config\.thinking must be one of off, minimal, low, medium, high, xhigh, max, or false/);
+		assert.match(readText(created), /config\.thinking must be one of off, minimal, low, medium, high, xhigh, max, inherit, or false/);
 		assert.equal(fs.existsSync(filePath), false);
 
 		assert.equal(handleCreate({ config: { name: "thinker", description: "Think", scope: "project", thinking: "high" } }, ctx).isError, false);
@@ -835,6 +837,13 @@ Advise only.
 		assert.equal(handleCreate({ config: { name: "loud", description: "Loud", scope: "project", thinking: "high" } }, ctx).isError, false);
 		assert.equal(handleUpdate({ agent: "loud", config: { thinking: " off " } }, ctx).isError, false);
 		assert.match(fs.readFileSync(path.join(agentsDir, "loud.md"), "utf-8"), /^thinking: off$/m);
+	});
+
+	it("saves thinking: inherit and shows it as the agent's setting", () => {
+		const ctx = { cwd: tempDir, modelRegistry: { getAvailable: () => [] } };
+		assert.equal(handleCreate({ config: { name: "follower", description: "Follows", scope: "project", thinking: "inherit" } }, ctx).isError, false);
+		assert.match(fs.readFileSync(path.join(tempDir, ".pi", "agents", "follower.md"), "utf-8"), /^thinking: inherit$/m);
+		for (const action of ["get", "models"]) assert.match(readText(handleManagementAction(action, { agent: "follower" }, ctx)), /Thinking: inherit/);
 	});
 
 	it("creates, updates, reports, clears, and validates acceptance roles", () => {
@@ -946,13 +955,12 @@ Advise only.
 			agentPath,
 			"---\nname: removed-during-update\ndescription: Temporary agent\nextensions: ./tools/parent.ts\n---\nOriginal prompt.\n",
 		);
-		let cwdReads = 0;
 		const ctx = {
-			get cwd() {
-				cwdReads += 1;
-				// handleUpdate reads cwd again after discovery, which models the definition disappearing between reads.
-				if (cwdReads === 2) fs.unlinkSync(agentPath);
-				return tempDir;
+			cwd: tempDir,
+			discoverAgentsAll: (...args: Parameters<typeof discoverAgentsAll>) => {
+				const discovered = discoverAgentsAll(...args);
+				fs.unlinkSync(agentPath);
+				return discovered;
 			},
 			modelRegistry: { getAvailable: () => [] },
 		};
@@ -1113,10 +1121,19 @@ Drive the failing test first.
 			} as never, `refresh-worker ${action}`);
 			assert.deepEqual(choices, action === "model"
 				? ["Default / inherit session model", "custom/fresh", "custom/added"]
-				: ["Default / inherit session thinking", "off", "high", "max"]);
+				: ["Default", "inherit", "off", "high", "max"]);
 			assert.deepEqual(warnings, []);
 		});
 	}
+
+	it("saves inherit from the thinking picker as a builtin's settings override", async () => {
+		await openSubagentsAdmin({ sendMessage() {} } as never, {
+			cwd: tempDir, hasUI: true,
+			modelRegistry: { getAvailable: () => [] },
+			ui: { select: async (_title: string, items: string[]) => ["inherit", "project"].find((choice) => items.includes(choice)), notify() {} },
+		} as never, "worker thinking");
+		assert.equal(discoverAgents(tempDir, "both").agents.find((agent) => agent.name === "worker")?.thinking, "inherit");
+	});
 
 	it("shows provider-scoped runtime agent metadata but refuses edits without writing configuration", async () => {
 		const sent: Array<{ content?: string }> = [];
@@ -1367,7 +1384,7 @@ Base prompt.
 				hasUI: true,
 				modelRegistry: { getAvailable: () => [] },
 				ui: {
-					select: async () => "Default / inherit session thinking",
+					select: async () => "Default",
 					notify: (message: string) => notified.push(message),
 				},
 			} as never,
@@ -1507,6 +1524,71 @@ Drive the failing test first.
 		assert.match(text, /Available models in this session's registry/);
 		assert.match(text, /  anthropic\/claude-sonnet-4\n  openai\/gpt-5-mini/);
 		assert.match(text, /Use an exact provider\/id from this list when you pass model/);
+		assert.doesNotMatch(text, /Model scope|modelScope/);
+	});
+
+	it("shows which registry models an enforced modelScope lets an explicit override use", () => {
+		// claude-code is a builtin external-cli agent, which never picks a registry model.
+		const modelScope = { enforce: true, strict: true, allow: ["scoped"], agents: { reviewer: { allow: ["openai/*"] }, "claude-code": { allow: ["opus"] } } };
+		fs.writeFileSync(path.join(tempDir, ".pi", "settings.json"), JSON.stringify({ subagents: { modelScope } }));
+		const registry = [
+			{ provider: "openai", id: "gpt-5-mini" },
+			{ provider: "openai", id: "gpt-5" },
+			{ provider: "anthropic", id: "claude-sonnet-4" },
+		];
+		const ctx = {
+			cwd: tempDir,
+			modelRegistry: { getAvailable: () => registry },
+			model: { provider: "openai", id: "gpt-5-mini" },
+			scopedModels: [{ model: registry[0] }, { model: registry[2] }],
+		};
+
+		const listed = readText(handleManagementAction("models", {}, ctx));
+		assert.match(listed, /Available models in this session's registry[^\n]*\n\n  anthropic\/claude-sonnet-4\n  openai\/gpt-5\n  openai\/gpt-5-mini\n/);
+		assert.match(listed, /\nModel scope \(modelScope\) is enforced\. Explicit model overrides may use only these registry models:\n  anthropic\/claude-sonnet-4\n  openai\/gpt-5-mini(?:\n|$)/);
+		assert.match(listed, /\nAgents with their own modelScope restriction: reviewer\. /);
+
+		const single = readText(handleManagementAction("models", { agent: "reviewer" }, ctx));
+		assert.match(single, /\nModel scope: modelScope and modelScope\.agents\.reviewer \(this agent has its own restriction\)\nExplicit model overrides this agent may use from the registry:\n  openai\/gpt-5-mini(?:\n|$)/);
+		const plain = readText(handleManagementAction("models", { agent: "scout" }, ctx));
+		assert.match(plain, /\nModel scope: modelScope\nExplicit model overrides this agent may use from the registry:\n  anthropic\/claude-sonnet-4\n  openai\/gpt-5-mini(?:\n|$)/);
+
+		// The listing matches what an explicit launch override actually accepts.
+		const scopedModelIds = ["openai/gpt-5-mini", "anthropic/claude-sonnet-4"];
+		const available = registry.map((model) => ({ ...model, fullId: `${model.provider}/${model.id}` }));
+		const launchAccepts = (agent: string, model: string) => {
+			try {
+				resolveSubagentModelOverride(model, ctx.model, available, undefined, { scope: resolveModelScopesForAgent(modelScope, agent, ctx.model, scopedModelIds), source: "explicit" });
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		assert.deepEqual(available.map((model) => model.fullId).filter((model) => launchAccepts("reviewer", model)), ["openai/gpt-5-mini"]);
+		assert.deepEqual(available.map((model) => model.fullId).filter((model) => launchAccepts("scout", model)).sort(), ["anthropic/claude-sonnet-4", "openai/gpt-5-mini"]);
+		assert.doesNotMatch(readText(handleManagementAction("models", { agent: "claude-code" }, ctx)), /Model scope/);
+	});
+
+	it("shows the user modelScope, not the project one, when the session declined project trust", () => {
+		fs.mkdirSync(path.join(tempDir, "agent-home"), { recursive: true });
+		fs.writeFileSync(path.join(tempDir, "agent-home", "settings.json"), JSON.stringify({ subagents: { modelScope: { enforce: true, allow: ["openai/*"] } } }));
+		fs.writeFileSync(path.join(tempDir, ".pi", "settings.json"), JSON.stringify({ subagents: { modelScope: { enforce: true, allow: ["anthropic/*"] } } }));
+		const ctx = {
+			cwd: tempDir,
+			modelRegistry: { getAvailable: () => [{ provider: "openai", id: "gpt-5-mini" }, { provider: "anthropic", id: "claude-sonnet-4" }] },
+			model: { provider: "openai", id: "gpt-5-mini" },
+		};
+		const allowedSection = (text: string) => /Explicit model overrides may use only these registry models:\n((?: {2}\S.*(?:\n|$))*)/.exec(text)?.[1]?.trimEnd().split("\n");
+
+		assert.deepEqual(allowedSection(readText(handleManagementAction("models", {}, { ...ctx, isProjectTrusted: () => true }))), ["  anthropic/claude-sonnet-4"]);
+		// Launches in an untrusted session read only the user scope.
+		assert.deepEqual(discoverAgents(tempDir, "both", undefined, { projectTrusted: false }).modelScope?.allow, ["openai/*"]);
+		assert.deepEqual(allowedSection(readText(handleManagementAction("models", {}, { ...ctx, isProjectTrusted: () => false }))), ["  openai/gpt-5-mini"]);
+		// Those launches can't use the project's agents either.
+		fs.mkdirSync(path.join(tempDir, ".pi", "agents"), { recursive: true });
+		fs.writeFileSync(path.join(tempDir, ".pi", "agents", "local-only.md"), "---\nname: local-only\ndescription: Project agent\n---\nWork\n");
+		assert.match(readText(handleManagementAction("models", {}, { ...ctx, isProjectTrusted: () => true })), /^local-only$/m);
+		assert.doesNotMatch(readText(handleManagementAction("models", {}, { ...ctx, isProjectTrusted: () => false })), /local-only/);
 	});
 
 	it("resolves the advisor builtin alias in a filtered model mapping", () => {

@@ -15,6 +15,7 @@ import {
 	buildRuntimeName,
 	findBlockingAgentDiagnostic,
 	frontmatterNameForConfig,
+	isJsonSerializable,
 	MAX_LISTED_AGENTS,
 	parsePackageName,
 	mergeBuiltinAgentOverride,
@@ -29,8 +30,9 @@ import {
 	buildProactiveSkillSubagentRecommendationLines,
 } from "./proactive-skills.ts";
 import { parseFrontmatter, parseUnquotedList } from "./frontmatter.ts";
-import { resolveEffectiveThinking, THINKING_LEVELS, toModelInfo } from "../shared/model-info.ts";
-import { isUnavailableSubagentModel, knownModelProviders, resolveSubagentModelOverride, type ParentModel } from "../runs/shared/model-resolution.ts";
+import { INHERIT_THINKING, resolveEffectiveThinking, THINKING_SETTINGS, toModelInfo } from "../shared/model-info.ts";
+import { isUnavailableSubagentModel, knownModelProviders, modelScopeViolations, resolveSubagentModelOverride, scopedModelIdsFromContext, type ParentModel } from "../runs/shared/model-resolution.ts";
+import { resolveModelScopesForAgent, type ModelScopeConfig, type ResolvedModelScope } from "../runs/shared/model-scope.ts";
 import { validateToolBudgetConfig } from "../runs/shared/tool-budget.ts";
 import { resolveEffectiveAcceptance, validateAcceptanceInput } from "../runs/shared/acceptance.ts";
 import { CODE_OWNED_EXTERNAL_CLI_ADAPTER_LABEL, isCodeOwnedExternalCliAdapterId, validateCodeOwnedProfileRunner } from "../runs/shared/external-cli-contract.ts";
@@ -43,10 +45,10 @@ import { toolCall } from "../shared/tool-call.ts";
 
 type ManagementAction = "list" | "get" | "models" | "create" | "update" | "delete" | "eject" | "disable" | "enable" | "reset";
 type ManagementScope = "user" | "project";
-type ManagementContext = Pick<ExtensionContext, "cwd" | "modelRegistry"> & { model?: ExtensionContext["model"]; config?: ExtensionConfig; piSessionId?: string; runtimeAgentOwner?: RuntimeAgentOwner; onAgentsChanged?: () => void; discoverAgentsAll?: typeof discoverAgentsAll };
+type ManagementContext = Pick<ExtensionContext, "cwd" | "modelRegistry"> & { model?: ExtensionContext["model"]; scopedModels?: ExtensionContext["scopedModels"]; isProjectTrusted?: ExtensionContext["isProjectTrusted"]; config?: ExtensionConfig; piSessionId?: string; runtimeAgentOwner?: RuntimeAgentOwner; onAgentsChanged?: () => void; discoverAgentsAll?: typeof discoverAgentsAll };
 
-function discoverCatalog(ctx: ManagementContext, cwd: string = ctx.cwd, provider?: string): AgentDiscoveryAllResult {
-	return (ctx.discoverAgentsAll ?? discoverAgentsAll)(cwd, provider);
+function discoverCatalog(ctx: ManagementContext, cwd: string = ctx.cwd, provider?: string, options?: { projectTrusted: false }): AgentDiscoveryAllResult {
+	return (ctx.discoverAgentsAll ?? discoverAgentsAll)(cwd, provider, options);
 }
 
 interface ManagementParams {
@@ -86,14 +88,6 @@ function configObject(config: unknown): ConfigObjectResult {
 
 function hasKey(obj: Record<string, unknown>, key: string): boolean {
 	return Object.prototype.hasOwnProperty.call(obj, key);
-}
-
-function isJsonSerializable(value: unknown): boolean {
-	if (value === null || typeof value === "string" || typeof value === "boolean") return true;
-	if (typeof value === "number") return Number.isFinite(value);
-	if (Array.isArray(value)) return value.every(isJsonSerializable);
-	if (value && typeof value === "object") return Object.values(value).every(isJsonSerializable);
-	return false;
 }
 
 function asDisambiguationScope(scope: unknown): ManagementScope | undefined {
@@ -178,12 +172,16 @@ function diagnosticsForScope(diagnostics: AgentDiscoveryDiagnostic[] | undefined
 	return diagnostics?.filter((diagnostic) => diagnostic.source !== excludedSource);
 }
 
-function blockingDiagnosticForRequest(name: string, matches: AgentConfig[], discovered: AgentDiscoveryAllResult, scope: AgentScope): AgentDiscoveryDiagnostic | undefined {
+/** The refusal for a request whose matches are blocked by an invalid definition or name several agents. */
+function refuseMatches(name: string, matches: AgentConfig[], discovered: AgentDiscoveryAllResult, scope: AgentScope): AgentToolResult<Details> | undefined {
 	const rawName = name.trim();
 	const normalizedName = sanitizeName(rawName);
 	const diagnostics = diagnosticsForScope(discovered.agentDiagnostics, scope);
-	return findBlockingAgentDiagnostic(rawName, matches, diagnostics)
+	const diagnostic = findBlockingAgentDiagnostic(rawName, matches, diagnostics)
 		?? (normalizedName !== rawName ? findBlockingAgentDiagnostic(normalizedName, matches, diagnostics) : undefined);
+	if (diagnostic) return result(`Agent '${name}' has invalid configuration: ${diagnostic.error}`, true);
+	const distinctNames = [...new Set(matches.map((agent) => agent.name))];
+	return distinctNames.length > 1 ? result(`Ambiguous agent alias or name '${name}': ${distinctNames.sort((a, b) => a.localeCompare(b)).join(", ")}`, true) : undefined;
 }
 
 const AGENT_SOURCE_PRECEDENCE: Record<AgentSource, number> = { builtin: 0, package: 1, user: 2, project: 3, runtime: 4 };
@@ -220,7 +218,7 @@ function modelWarning(ctx: ManagementContext, model: string | undefined): string
 	if (!model) return undefined;
 	const found = ctx.modelRegistry.getAvailable().some((m) => `${m.provider}/${m.id}` === model || m.id === model);
 	if (found) return undefined;
-	return `Warning: model '${model}' is not in the current model registry. /subagents-models lists valid provider/id selectors; use the exact provider/id form (bare ids resolve only when unique).`;
+	return `Warning: model '${model}' is not in the current model registry. /subagents models lists valid provider/id selectors; use the exact provider/id form (bare ids resolve only when unique).`;
 }
 
 function skillsWarning(cwd: string, agent: Pick<AgentConfig, "skills" | "skillPath" | "filePath">): string | undefined {
@@ -516,10 +514,10 @@ function applyAgentConfig(target: AgentConfig, cfg: Record<string, unknown>): st
 	}
 	if (hasKey(cfg, "thinking")) {
 		const thinking = typeof cfg.thinking === "string" ? cfg.thinking.trim() : cfg.thinking;
-		const level = THINKING_LEVELS.find((candidate) => candidate === thinking);
+		const setting = THINKING_SETTINGS.find((candidate) => candidate === thinking);
 		if (thinking === false || thinking === "") delete target.thinking;
-		else if (level) target.thinking = level;
-		else return `config.thinking must be one of ${THINKING_LEVELS.join(", ")}, or false when provided.`;
+		else if (setting) target.thinking = setting;
+		else return `config.thinking must be one of ${THINKING_SETTINGS.join(", ")}, or false when provided.`;
 	}
 	if (hasKey(cfg, "systemPromptMode")) {
 		if (cfg.systemPromptMode === "append" || cfg.systemPromptMode === "replace") target.systemPromptMode = cfg.systemPromptMode;
@@ -618,22 +616,18 @@ function applyAgentConfig(target: AgentConfig, cfg: Record<string, unknown>): st
 	return undefined;
 }
 
-function resolveTarget<T extends { name: string; source: AgentSource; filePath: string }>(
-	name: string,
-	matches: T[],
-	cwd: string,
-	ctx: ManagementContext,
-	scopeHint?: string,
-): T | AgentToolResult<Details> {
-	const distinctNames = [...new Set(matches.map((match) => match.name))];
-	if (distinctNames.length > 1) return result(`Ambiguous agent alias or name '${name}': ${distinctNames.sort((a, b) => a.localeCompare(b)).join(", ")}`, true);
-	const mutable = matches.filter((match): match is T & { source: ManagementScope } => isMutableSource(match.source));
+function resolveMutableTarget(name: string, agentScope: unknown, ctx: ManagementContext): (AgentConfig & { source: ManagementScope }) | AgentToolResult<Details> {
+	const scope = asDisambiguationScope(agentScope);
+	const discovered = discoverCatalog(ctx);
+	const matches = findAgentsInDiscovery(name, discovered, scope ?? "both");
+	const refusal = refuseMatches(name, matches, discovered, scope ?? "both");
+	if (refusal) return refusal;
+	const mutable = matches.filter((match): match is AgentConfig & { source: ManagementScope } => isMutableSource(match.source));
 	if (mutable.length === 0) {
 		if (matches.length > 0) return result(`Agent '${name}' is read-only and cannot be modified. Create a same-named agent in user or project scope to override it.`, true);
-		return result(`Agent '${name}' not found. Available: ${availableAgentNames(ctx, cwd).join(", ") || "none"}.`, true);
+		return result(`Agent '${name}' not found. Available: ${availableAgentNames(ctx).join(", ") || "none"}.`, true);
 	}
 	if (mutable.length === 1) return mutable[0]!;
-	const scope = asDisambiguationScope(scopeHint);
 	if (!scope) {
 		const paths = mutable.map((match) => `${match.source}: ${match.filePath}`).join("\n");
 		return result(`Agent '${name}' exists in both scopes. Specify agentScope: 'user' or 'project'.\n${paths}`, true);
@@ -870,7 +864,8 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 	const scope = normalizeListScope(params.agentScope);
 	if (!scope) return result("agentScope must be 'user', 'project', or 'both' for models.", true);
 
-	const discovered = discoverCatalog(ctx, ctx.cwd, ctx.model?.provider);
+	// A session that declined project trust launches without the project's agents and settings, so the view leaves them out too.
+	const discovered = discoverCatalog(ctx, ctx.cwd, ctx.model?.provider, ctx.isProjectTrusted?.() === false ? { projectTrusted: false } : undefined);
 	const effectiveAgents = effectiveAgentsForScope(scope, discovered, ctx.runtimeAgentOwner, ctx.model?.provider)
 		.sort((a, b) => a.name.localeCompare(b.name));
 	const availableModels = ctx.modelRegistry.getAvailable().map(toModelInfo);
@@ -882,10 +877,8 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 	let selectedAgents = effectiveAgents;
 	if (requestedAgent) {
 		const matches = findAgentsInDiscovery(requestedAgent, discovered, scope, ctx.runtimeAgentOwner, ctx.model?.provider);
-		const diagnostic = blockingDiagnosticForRequest(requestedAgent, matches, discovered, scope);
-		if (diagnostic) return result(`Agent '${params.agent}' has invalid configuration: ${diagnostic.error}`, true);
-		const distinctNames = [...new Set(matches.map((agent) => agent.name))];
-		if (distinctNames.length > 1) return result(`Ambiguous agent alias or name '${params.agent}': ${distinctNames.sort((a, b) => a.localeCompare(b)).join(", ")}`, true);
+		const refusal = refuseMatches(params.agent!, matches, discovered, scope);
+		if (refusal) return refusal;
 		if (!matches.length) {
 			return result(`Agent '${params.agent}' not found. Available: ${availableAgentNamesFromDiscovery(discovered, ctx.runtimeAgentOwner, ctx.model?.provider).join(", ") || "none"}.`, true);
 		}
@@ -910,7 +903,7 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 		const shownModel = resolvedModel === undefined ? "(unresolved)"
 			: (agent.runner?.type ?? "pi") === "pi" && isUnavailableSubagentModel(agent.model, availableModels, agent.modelProvider ?? preferredProvider, knownProviders) ? `${resolvedModel} ${UNAVAILABLE_MODEL_MARKER}` : resolvedModel;
 		const effectiveThinking = resolveEffectiveThinking(resolvedModel, agent.thinking)
-			?? (agent.thinking === false ? "off" : undefined);
+			?? (agent.thinking === false ? "off" : agent.thinking === INHERIT_THINKING ? INHERIT_THINKING : undefined);
 		const source = `${formatModelSource(agent, currentModel)}${agent.disabled ? "; disabled" : ""}${isAgentAllowedByCapabilityCeiling(agent.name, capabilityCeiling) ? "" : "; restricted"}`;
 		if (requestedAgent) {
 			lines.push(`Agent: ${requestedAgent}`);
@@ -949,17 +942,55 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 	}
 
 	const availableFullIds = availableModels.map((m) => m.fullId).sort();
-	if (!requestedAgent && availableFullIds.length > 0) {
-		lines.push("Available models in this session's registry (copy an exact provider/id when passing model):");
-		lines.push("");
-		const shown = availableFullIds.slice(0, 80);
-		for (const fullId of shown) lines.push(`  ${fullId}`);
-		if (availableFullIds.length > shown.length) lines.push(`  ... and ${availableFullIds.length - shown.length} more`);
-		lines.push("");
-		lines.push("Use an exact provider/id from this list when you pass model; bare ids resolve only when unique in the registry.");
+	const scopedModelIds = scopedModelIdsFromContext(ctx);
+	const { modelScope } = discovered;
+	const enforcedScopes = (config: ModelScopeConfig | undefined, agentName: string) => resolveModelScopesForAgent(config, agentName, currentModel, scopedModelIds)
+		.filter((entry) => entry.enforce === true);
+	// Without its agent rules the config resolves to the global scope alone.
+	const globalScopes = enforcedScopes(modelScope && { ...modelScope, agents: undefined }, "");
+	const hasOwnScope = (agentName: string) => enforcedScopes(modelScope, agentName).length > globalScopes.length;
+	// Only Pi-runner agents pick explicit overrides from the registry.
+	const usesRegistry = (agent: AgentConfig) => (agent.runner?.type ?? "pi") === "pi";
+	if (requestedAgent) {
+		const agent = selectedAgents[0]!;
+		const scopes = enforcedScopes(modelScope, agent.name);
+		if (scopes.length > 0 && usesRegistry(agent)) {
+			lines.push(`Model scope: ${scopes.map((entry) => entry.origin).join(" and ")}${hasOwnScope(agent.name) ? " (this agent has its own restriction)" : ""}`);
+			lines.push("Explicit model overrides this agent may use from the registry:");
+			pushModelList(lines, explicitlyAllowedModels(availableFullIds, scopes));
+		}
+	} else {
+		if (availableFullIds.length > 0) {
+			lines.push("Available models in this session's registry (copy an exact provider/id when passing model):", "");
+			pushModelList(lines, availableFullIds);
+			lines.push("", "Use an exact provider/id from this list when you pass model; bare ids resolve only when unique in the registry.");
+		}
+		if (globalScopes.length > 0) {
+			lines.push("", "Model scope (modelScope) is enforced. Explicit model overrides may use only these registry models:");
+			pushModelList(lines, explicitlyAllowedModels(availableFullIds, globalScopes));
+		}
+		const restrictedNames = selectedAgents.filter((agent) => usesRegistry(agent) && hasOwnScope(agent.name)).map((agent) => agent.name);
+		if (restrictedNames.length > 0) {
+			lines.push("", `Agents with their own modelScope restriction: ${restrictedNames.join(", ")}. Show one agent's models to see what it may use.`);
+		}
+		appendAgentDiagnosticLines(lines, diagnosticsForScope(discovered.agentDiagnostics, scope));
 	}
-	if (!requestedAgent) appendAgentDiagnosticLines(lines, diagnosticsForScope(discovered.agentDiagnostics, scope));
 	return result(lines.join("\n"));
+}
+
+function pushModelList(lines: string[], fullIds: readonly string[]): void {
+	if (fullIds.length === 0) {
+		lines.push("  (none)");
+		return;
+	}
+	const shown = fullIds.slice(0, 80);
+	for (const fullId of shown) lines.push(`  ${fullId}`);
+	if (fullIds.length > shown.length) lines.push(`  ... and ${fullIds.length - shown.length} more`);
+}
+
+/** Registry models an explicit override may use, decided by the same check the launch applies. */
+function explicitlyAllowedModels(fullIds: readonly string[], scopes: ResolvedModelScope[]): string[] {
+	return fullIds.filter((fullId) => modelScopeViolations(fullId, scopes, "explicit").length === 0);
 }
 
 function handleGet(params: ManagementParams, ctx: ManagementContext): AgentToolResult<Details> {
@@ -968,10 +999,8 @@ function handleGet(params: ManagementParams, ctx: ManagementContext): AgentToolR
 	if (!scope) return result("agentScope must be 'user', 'project', or 'both' for get.", true);
 	const discovered = discoverCatalog(ctx, ctx.cwd, ctx.model?.provider);
 	const matches = findAgentsInDiscovery(params.agent, discovered, scope, ctx.runtimeAgentOwner, ctx.model?.provider);
-	const diagnostic = blockingDiagnosticForRequest(params.agent, matches, discovered, scope);
-	if (diagnostic) return result(`Agent '${params.agent}' has invalid configuration: ${diagnostic.error}`, true);
-	const distinctNames = [...new Set(matches.map((agent) => agent.name))];
-	if (distinctNames.length > 1) return result(`Ambiguous agent alias or name '${params.agent}': ${distinctNames.sort((a, b) => a.localeCompare(b)).join(", ")}`, true);
+	const refusal = refuseMatches(params.agent, matches, discovered, scope);
+	if (refusal) return refusal;
 	if (!matches.length) {
 		return result(`Agent '${params.agent}' not found. Available: ${availableAgentNamesFromDiscovery(discovered, ctx.runtimeAgentOwner, ctx.model?.provider).join(", ") || "none"}.`, true);
 	}
@@ -1037,16 +1066,8 @@ export function handleUpdate(params: ManagementParams, ctx: ManagementContext): 
 	const cfg = parsedConfig.value;
 	if (hasKey(cfg, "steps")) return result("Durable chain definitions were removed; use a workflow script or /prompt-workflow for repeatable workflows.", true);
 	const warnings: string[] = [];
-	const scopeHint = asDisambiguationScope(params.agentScope);
-	const scope = scopeHint ?? "both";
-	const discovered = discoverCatalog(ctx);
-	const matches = findAgentsInDiscovery(params.agent, discovered, scope);
-	const diagnostic = blockingDiagnosticForRequest(params.agent, matches, discovered, scope);
-	if (diagnostic) return result(`Agent '${params.agent}' has invalid configuration: ${diagnostic.error}`, true);
-	const targetOrError = resolveTarget(params.agent, matches, ctx.cwd, ctx, scopeHint);
-	if ("content" in targetOrError) return targetOrError;
-	const target = targetOrError;
-	if (target.source !== "user" && target.source !== "project") return result(`Cannot update ${target.source} agent '${target.name}'. Eject it to user or project scope first.`, true);
+	const target = resolveMutableTarget(params.agent, params.agentScope, ctx);
+	if ("content" in target) return target;
 	let updated: AgentConfig;
 	try {
 		updated = editableAgentConfig(target);
@@ -1101,15 +1122,8 @@ export function handleUpdate(params: ManagementParams, ctx: ManagementContext): 
 
 function handleDelete(params: ManagementParams, ctx: ManagementContext): AgentToolResult<Details> {
 	if (!params.agent) return result("Specify 'agent' for delete.", true);
-	const scopeHint = asDisambiguationScope(params.agentScope);
-	const scope = scopeHint ?? "both";
-	const discovered = discoverCatalog(ctx);
-	const matches = findAgentsInDiscovery(params.agent, discovered, scope);
-	const diagnostic = blockingDiagnosticForRequest(params.agent, matches, discovered, scope);
-	if (diagnostic) return result(`Agent '${params.agent}' has invalid configuration: ${diagnostic.error}`, true);
-	const targetOrError = resolveTarget(params.agent, matches, ctx.cwd, ctx, scopeHint);
-	if ("content" in targetOrError) return targetOrError;
-	const target = targetOrError;
+	const target = resolveMutableTarget(params.agent, params.agentScope, ctx);
+	if ("content" in target) return target;
 	fs.unlinkSync(target.filePath);
 	ctx.onAgentsChanged?.();
 	return result(`Deleted agent '${target.name}' at ${target.filePath}.`);

@@ -126,7 +126,26 @@ Set `subagents.defaultThinking` to give builtin, package, user, and project agen
 }
 ```
 
-`defaultThinking` must be one of the supported levels (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); any other value fails settings loading with the file and field named. Custom agent frontmatter `thinking` accepts the same levels or `false`; an invalid value is reported through agent discovery diagnostics and never becomes a model suffix.
+An agent with no level from any of these starts at Pi's saved default, which does not change when you switch the parent session's level. To make children follow the parent, set the level to `"inherit"`, as `model: "inherit"` does for the model:
+
+```json
+{
+  "subagents": {
+    "defaultThinking": "inherit",
+    "agentOverrides": {
+      "worker": { "thinking": "inherit" }
+    }
+  }
+}
+```
+
+- Each child starts at the level the parent session has when that child launches, including later children of a running workflow. A nested child takes the level of the child that launched it.
+- Switching the parent's level changes later launches only. Running children keep their level, and so does a child you resume.
+- `defaultThinking` only fills agents without their own `thinking`. The builtin `worker`, `reviewer`, `oracle`, `scout`, `researcher` and `evidence-auditor` set one, so each needs `"inherit"` in `agentOverrides` to follow the parent. Agent frontmatter accepts `thinking: inherit` too.
+- A parent on a model without thinking is at `off`, and so are the Pi children that inherit from it. For Claude Code, `off` means no `--effort` flag, so it uses its own default.
+- `maxThinking`, below, still applies: a launch is refused while the parent's level is above it.
+
+`defaultThinking` must be one of the supported levels (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) or `inherit`; any other value fails settings loading with the file and field named. Custom agent frontmatter `thinking` accepts the same values or `false`; an invalid value is reported through agent discovery diagnostics and never becomes a model suffix.
 
 If your provider rejects model IDs with thinking suffixes, set `subagents.disableThinking: true` in user or project settings. That clears bundled builtin thinking defaults in one place. An explicit higher-precedence `agentOverrides.<name>.thinking` value can opt a role back in or replace custom-agent frontmatter thinking.
 
@@ -183,11 +202,13 @@ Set `subagents.defaultInheritGlobalContext: true` to give every builtin, package
 To see what `pi-subagents` has actually loaded right now:
 
 ```text
-/subagents-models
-/subagents-models reviewer
+/subagents models
+/subagents models reviewer
 ```
 
 That reports the live runtime mapping, which can differ from settings on disk until you reload Pi.
+
+When an enforced [`subagents.modelScope`](#model-scope-enforcement) applies, the output also lists the registry models an explicit `model` override may use, decided by the same check a launch applies. Without an agent name it shows the global scope and names the agents with their own `modelScope.agents` restriction; with one it shows what that agent may use under both.
 
 ## Fuzzy model matching
 
@@ -255,13 +276,13 @@ Provider model catalogs are cached under:
 The workflow:
 
 ```text
-/subagents-refresh-provider-models openai-codex
-/subagents-generate-profiles openai-codex
-/subagents-load-profile openai-codex.quota
+/subagents refresh-provider-models openai-codex
+/subagents generate-profiles openai-codex
+/subagents load-profile openai-codex.quota
 ```
 
-- `/subagents-refresh-provider-models` writes a serialized provider model catalog with observed registry data, simple role-oriented classification, and live probe results from tiny one-shot `pi -p --model ... --no-tools` checks. The cache refreshes when missing or stale; use `--force` to ignore freshness and probe again immediately.
-- `/subagents-generate-profiles` uses the provider catalog to produce quota and quality profiles.
-- `/subagents-check-profile` re-checks each assigned model in a saved profile against the current registry and a live probe, so you can detect model removals, auth problems, or stale assignments.
+- `/subagents refresh-provider-models` writes a serialized provider model catalog with observed registry data, simple role-oriented classification, and live probe results from tiny one-shot `pi -p --model ... --no-tools` checks. The cache refreshes when missing or stale; use `--force` to ignore freshness and probe again immediately.
+- `/subagents generate-profiles` uses the provider catalog to produce quota and quality profiles.
+- `/subagents check-profile` re-checks each assigned model in a saved profile against the current registry and a live probe, so you can detect model removals, auth problems, or stale assignments.
 
 Hand-authored profile entries can also set `machine` to a non-empty string or `false`. Loading and checking validate the whole saved profile, including machine syntax; malformed values are rejected before loading writes settings or checking probes models. Valid machine strings are trimmed and use the same limits as agent settings. `false` clears a machine pin, while an omitted field preserves an existing string pin when loading. Validation does not query the live machine catalog.

@@ -20,7 +20,9 @@ Child-safety boundaries are enforced at runtime:
 
 - Child context filtering removes parent-only subagent artifacts (hidden orchestration-instruction messages, slash/status/control messages, and the call and result history of the subagent tools) while preserving ordinary prose and unrelated tool calls/results. A forked child sends the history it inherited exactly as the parent sent it, so its first request can reuse the parent's prompt cache; it still cannot launch subagents.
 - By default, a child gets only `subagent_wait`, which waits for its own background work, and the child receives boundary instructions that it is not the parent orchestrator and must not propose or run subagents.
-- The explicit exception is an agent whose resolved builtin `tools` includes `subagent`; that child gets the nine subagent tools, with the same definitions as its parent's, for the fanout work the parent assigned, still bounded by `maxSubagentDepth`. It gets none of the rarely used tools.
+- A child with `subagent` in its builtin `tools` gets the same nine subagent tools as its parent, but none of the rarely used tools. It can launch agents for work its parent assigned, up to `maxSubagentDepth`.
+
+When a child starts a background run, it can end its turn. The result wakes it when the run finishes. If it needs the result in the same turn, it can call `subagent_wait` instead. That result won’t wake it again.
 
 ### Failed lane recovery and execution-mode boundaries
 
@@ -578,7 +580,7 @@ Child-side routine completion handoffs are not expected. If a child appears stal
 
 If a workflow script child detaches through `contact_supervisor`, the enclosing async workflow stays `paused` until that child exits. Then the extension reconciles it to `complete` or `failed`. Wait on the child until that happens. A detached child that runs in-process (not as an async child) is stopped if the extension runtime is replaced before it finishes; `subagent_status` on its run id then shows it as stopped with the reason.
 
-If messages do not show up, run `/subagents-doctor`. Advanced users can tune the bridge with `intercomBridge` in [configuration.md](configuration.md).
+If messages do not show up, run `/subagents doctor`. Advanced users can tune the bridge with `intercomBridge` in [configuration.md](configuration.md).
 
 ## Recursion guard
 

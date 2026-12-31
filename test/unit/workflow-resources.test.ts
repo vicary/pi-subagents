@@ -5,7 +5,7 @@ import {
 	authorizeWorkflowResourceHost,
 	consumeWorkflowResourcePermit,
 } from "../../src/shared/workflow-child-permit.ts";
-import { resolveWorkflowResource } from "../../src/workflows/workflow-resources.ts";
+import { MAX_TASK_ARGS_BYTES, resolveWorkflowResource } from "../../src/workflows/workflow-resources.ts";
 import { runWorkflowScript, WorkflowScriptError } from "../../src/workflows/scripted-workflow.ts";
 
 describe("named workflow resources", () => {
@@ -274,6 +274,32 @@ describe("named workflow resources", () => {
 		try {
 			assert.deepEqual(resolveWorkflowResource("check-args", { get task() { throw new Error(""); } }, "invalid-args"), { ok: false, error: "" });
 		} finally { registration.dispose(); }
+	});
+
+	it("allows task prompts larger than 16 KiB for parallel while still bounding oversized payloads", () => {
+		const largeTask = "x".repeat(27_000);
+		const resolved = resolveWorkflowResource("parallel", { tasks: [{ agent: "a", task: largeTask }] });
+		assert.equal(resolved.ok, true);
+
+		const overStringLimit = resolveWorkflowResource("parallel", { tasks: [{ agent: "a", task: "x".repeat(1024 * 1024 + 1) }] });
+		assert.match(overStringLimit.ok ? "resolved" : overStringLimit.error, /exceeds \d+ bytes/);
+
+		const overTotalLimit = resolveWorkflowResource("parallel", {
+			tasks: [
+				{ agent: "a", task: "x".repeat(900_000) },
+				{ agent: "b", task: "y".repeat(900_000) },
+				{ agent: "c", task: "z".repeat(400_000) },
+			],
+		});
+		assert.match(overTotalLimit.ok ? "resolved" : overTotalLimit.error, new RegExp(`exceed ${MAX_TASK_ARGS_BYTES} bytes`));
+	});
+
+	it("classifies workflow resource lookup failures separately from argument errors", () => {
+		for (const [name, args, lookup] of [["return 1", {}, true], ["nonexistent-resource", {}, true], ["review", { task: "x".repeat(16 * 1024 + 1) }, undefined]] as const) {
+			const refused = resolveWorkflowResource(name, args);
+			assert.ok(!refused.ok, name);
+			assert.equal(refused.lookup, lookup, name);
+		}
 	});
 
 	it("reports unauthorized raw host execution through the workflow primitive when no host is supplied", async () => {

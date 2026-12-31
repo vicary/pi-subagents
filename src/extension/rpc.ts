@@ -30,6 +30,7 @@ import { isWorkflowScriptText, normalizePublicSubagentExecution } from "./public
 import { collectSubagentCost, SUBAGENT_COST_REPORT_VERSION } from "../slash/subagent-cost.ts";
 import { ASYNC_STATUS_SNAPSHOT_KIND, ASYNC_STATUS_SNAPSHOT_VERSION, buildAsyncStatusSnapshotForState } from "../runs/background/async-status-snapshot.ts";
 import { isStoppableAsyncStatusStep, resolveAsyncStatusChild, stopStoppableAsyncStatusChildren, type ResolvedAsyncStatusChild } from "../runs/shared/child-identity.ts";
+import { isRecord } from "../shared/is-record.ts";
 
 export const SUBAGENT_RPC_PROTOCOL_VERSION = 1;
 export const SUBAGENT_RPC_REQUEST_EVENT = "subagents:rpc:v1:request";
@@ -357,10 +358,6 @@ const subagentParamsValidator = Compile(SubagentFlatParams);
 
 export function subagentRpcReplyEvent(requestId: string): string {
 	return `${SUBAGENT_RPC_REPLY_EVENT_PREFIX}${requestId}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function assertRequestId(value: unknown): string {
@@ -812,7 +809,7 @@ async function handleRequest(
 		return executeChecked(options, ctx, request.requestId, request.method, resumeParams(request.params));
 	}
 	if (request.method === "cost") {
-		// The same parent-plus-child accounting `/subagent-cost` renders, as data.
+		// The same parent-plus-child accounting `/subagents cost` renders, as data.
 		// Read-only: it walks the current session branch and existing artifacts,
 		// so callers should request it on their own turn boundaries, not on a timer.
 		if (request.params !== undefined && !isRecord(request.params)) throw new SubagentRpcError("invalid_params", "RPC cost params must be an object when provided.");

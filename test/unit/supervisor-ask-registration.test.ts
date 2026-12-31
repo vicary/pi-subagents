@@ -125,6 +125,8 @@ function hookRuntime(launch: ChildSessionLaunch, platform: NodeJS.Platform, sign
 		on(name: string, handler: (event: unknown, ctx: unknown) => unknown) { handlers.set(name, [...(handlers.get(name) ?? []), handler]); },
 		registerTool(tool: Tool & { name: string }) { registered.set(tool.name, tool); },
 		getAllTools: () => active().map(name => ({ name, sourceInfo: { source: name === "read" ? "builtin" : "extension" } })),
+		getActiveTools: active,
+		appendEntry() {},
 		getSessionName: () => "shared-name",
 		setSessionName() {},
 		sendMessage(message: typeof notices[number]) { if (message.customType === "subagent_supervisor_request") notices.push(message); },
@@ -382,6 +384,8 @@ describe("supervisor ask registration", () => {
 								assert.equal(cReturned, false);
 								await assert.rejects(parent.runParentAction({ action: "reply", replyTo: cRequest, message: "A cannot answer C" }), /No pending supervisor request found/);
 								await assert.rejects(runtime.call("subagent_reply", { replyTo: "wrong-request-id", message: "Wrong" }), /No pending supervisor request found/);
+								await assert.rejects(runtime.call("subagent_reply", { replyTo: "null", message: "Wrong" }), /No pending supervisor request found for replyTo 'null'/);
+								await assert.rejects(runtime.call("subagent_reply", { replyTo: "", to: "null", message: "Wrong" }), /No pending supervisor request matches 'null'/);
 								const escalation = await runtime.call("contact_supervisor", { reason: "need_decision", message: "C needs a choice; may I approve option A?" });
 								assert.match(text(escalation), /Approve option A/);
 								assert.equal(cReturned, false, "A's answer to B must not unblock C");

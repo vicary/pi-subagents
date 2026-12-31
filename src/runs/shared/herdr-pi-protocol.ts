@@ -1,11 +1,11 @@
-import * as path from "node:path";
-
 export const HERDR_PI_PROTOCOL = 1;
 export const HERDR_PI_MAX_FRAME_BYTES = 1024 * 1024;
 export const HERDR_PI_MAX_ACCEPTANCE_PROMPT_BYTES = 256 * 1024;
 export const HERDR_PI_MODE_ENV = "PI_SUBAGENTS_HERDR_BRIDGE";
 export const HERDR_PI_RUN_ENV = "PI_SUBAGENTS_HERDR_RUN_ID";
 export const HERDR_PI_RUNTIME_DIR_ENV = "PI_SUBAGENTS_HERDR_RUNTIME_DIR";
+/** A Windows named pipe can be opened by any local account, so there the parent proves itself with this per-run secret. */
+export const HERDR_PI_TOKEN_ENV = "PI_SUBAGENTS_HERDR_BRIDGE_TOKEN";
 const SAFE_ID = /^[A-Za-z0-9_-]{8,96}$/u;
 
 export function validateHerdrPiRunId(value: unknown): string {
@@ -13,12 +13,9 @@ export function validateHerdrPiRunId(value: unknown): string {
 	return value;
 }
 
-export function herdrPiRuntimeRoot(agentDir: string): string {
-	return path.join(agentDir, "pi-subagents", "herdr-runs");
-}
-
-export function herdrPiRunDir(agentDir: string, runId: string): string {
-	return path.join(herdrPiRuntimeRoot(agentDir), validateHerdrPiRunId(runId));
+/** The named pipe a child serves its bridge on, and its parent accepts, on Windows. */
+export function herdrPiBridgePipe(runId: string): string {
+	return `\\\\.\\pipe\\pi-subagents-bridge-${runId}`;
 }
 
 export interface HerdrPiFrame {

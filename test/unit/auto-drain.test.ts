@@ -25,6 +25,8 @@ function waitResult(text: string, isError = false, windowElapsed = false) {
 	};
 }
 
+const STALE_CONTEXT_MESSAGE = "This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload().";
+
 describe("headless background-work auto-drain", () => {
 	it("discovers both owned storage scopes, forwards them to wait, and leaves sibling work alone", async (t) => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-drain-scopes-"));
@@ -200,5 +202,10 @@ describe("headless background-work auto-drain", () => {
 			},
 		});
 		assert.equal(waits, 1);
+	});
+
+	it("ends the drain when the host replaces the session under a pending wait", async () => {
+		const staleWaits = [async () => { throw new Error(STALE_CONTEXT_MESSAGE); }, async () => waitResult(STALE_CONTEXT_MESSAGE, true)];
+		for (const wait of staleWaits) await drainOutstandingWork({ state: state(), hasWork: () => true, wait });
 	});
 });

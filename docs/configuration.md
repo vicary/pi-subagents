@@ -2,7 +2,21 @@
 
 `pi-subagents` reads optional JSON config from `~/.pi/agent/extensions/subagent/config.json`. This page lists every key, plus the environment variables and the settings-file keys that affect config resolution.
 
-Settings-level keys (`subagents.defaultModel`, `defaultProvider`, `defaultThinking`, `defaultExtensions`, `defaultSubagentOnlyExtensions`, `defaultInheritGlobalContext`, `agentOverrides`, `machines`, `agentScanDirs`, `agentExcludeDirs`, `modelScope`, `disableThinking`, `disableBuiltins`, watchdog settings) live in Pi settings files, not this config file. `worktreeSetupHook` and `worktreeSetupHookTimeoutMs` are accepted in both Pi settings files and this file; see [`worktreeSetupHook`](#worktreesetuphook). `modelScope.agents.<name>` adds per-agent restrictions, `allow: ["inherit"]` permits the current parent model, and `allow: ["scoped"]` permits the parent session's scoped models (the parent model when the session is unscoped). See [models.md](models.md), [agents.md](agents.md), and [watchdog.md](watchdog.md).
+Settings-level keys (`subagents.defaultModel`, `defaultProvider`, `defaultThinking`, `defaultExtensions`, `defaultSubagentOnlyExtensions`, `defaultInheritGlobalContext`, `agentOverrides`, `machines`, `agentScanDirs`, `agentExcludeDirs`, `modelScope`, `disableThinking`, `disableBuiltins`, `maxThinking`, `rex` (user settings only), watchdog settings) live in Pi settings files, not this config file. `worktreeSetupHook` and `worktreeSetupHookTimeoutMs` are accepted in both Pi settings files and this file; see [`worktreeSetupHook`](#worktreesetuphook). `modelScope.agents.<name>` adds per-agent restrictions, `allow: ["inherit"]` permits the current parent model, and `allow: ["scoped"]` permits the parent session's scoped models (the parent model when the session is unscoped). See [models.md](models.md), [agents.md](agents.md), and [watchdog.md](watchdog.md).
+
+## Local Rex placement (user settings)
+
+By default, `machine: "local"` opens each Rex child in a new background tab (`"window"`). To keep children with their parent instead, add this to `~/.pi/agent/settings.json`:
+
+```json
+{
+  "subagents": {
+    "rex": { "placement": "floating" }
+  }
+}
+```
+
+Each child opens in a separate floating layer in the tab that holds the parent's `REX_BLOCK` when that child starts, so a later chain step follows the parent to another tab. The layer opens without focus and is then minimized. Restore the layer in Rex to interact with the child. The parent can still supervise it while minimized. If Rex cannot identify the parent tab or create and minimize the layer, the launch fails rather than opening a tab elsewhere. This setting does not affect SSH hosts or Herdr.
 
 ## Project root resolution (settings)
 
@@ -82,9 +96,9 @@ A local Pi child whose selected model is a virtual model (`pi.registerVirtualMod
 
 Every session declares nine tools, plus `contact_supervisor` (a session that starts with codemode declares two of them; see below): `subagent` starts children, and `subagent_agents`, `subagent_status`, `subagent_steer`, `subagent_resume`, `subagent_stop`, `subagent_wait`, `subagent_reply` and `subagent_workflow` manage them. The [tool reference](tool-reference.md) lists their fields. Each tool declares every field it takes, with a fixed description, so its declaration is the same on every model and never changes during a session, except the last sentence of `subagent_wait`'s description in a session that started with codemode (see below). Parent and child sessions declare the same definitions. With `workflow-scripts` [disabled](#disabledfeatures), `subagent_workflow` is not registered.
 
-The rarely used features (`subagent_schedule`, `subagent_mission` and ten more) have tools of their own that Pi's tool search loads when the model needs them. [Rarely used tools](tool-reference.md#rarely-used-tools) lists them, what loading them costs, and what happens when Pi runs without tool search. A tool whose feature is turned off is not registered; see [`disabledFeatures`](#disabledfeatures) and [`scheduledRuns`](#scheduledruns). Children get none of these tools.
+The rarely used features (`subagent_schedule`, `subagent_mission` and ten more) have tools of their own that Pi's tool search loads when the model needs them, or that codemode scripts call. [Rarely used tools](tool-reference.md#rarely-used-tools) lists them, what loading them costs, and what happens when Pi runs without tool search. A tool whose feature is turned off is not registered; see [`disabledFeatures`](#disabledfeatures) and [`scheduledRuns`](#scheduledruns). Children get none of these tools.
 
-When Pi's codemode is active at a session's first request, the session declares only `subagent` and `subagent_wait` of the nine, plus `contact_supervisor`, about 1,050 tokens per request on Claude. Codemode scripts call the other seven, which stay out of the session's requests, and `subagent_wait`'s description ends with a sentence that names them and says scripts find their fields with `describeTool()` and the rarely used tools with `searchTools()`. Tool search and the rarely used tools work as they do without codemode, so the model can still load one and call it directly. It has to for the calls a script cannot make: `subagent_refine` and the actions the user confirms. The set is chosen at the session's first request, and a resumed or reloaded session keeps the choice its earlier requests show: codemode turning on later keeps all nine declared, because leaving them out at that point makes most providers re-read the whole conversation without the prompt cache. Codemode turning off declares them again, since nothing else could reach them. A child whose tools list `subagent` and `codemode` does the same. A fork keeps all nine declared and sends its parent's declarations first.
+When Pi's codemode is active at a session's first request, the session declares only `subagent` and `subagent_wait` of the nine, plus `contact_supervisor`, about 1,050 tokens per request on Claude. Codemode scripts call the other seven, which stay out of the session's requests, and `subagent_wait`'s description ends with a sentence that names them and says scripts find their fields with `describeTool()` and the rarely used tools with `searchTools()`. [Rarely used tools](tool-reference.md#rarely-used-tools) explains how such a session reaches the others. The set is chosen at the session's first request, and a resumed or reloaded session keeps the choice its earlier requests show: codemode turning on later keeps all nine declared, because leaving them out at that point makes most providers re-read the whole conversation without the prompt cache. Codemode turning off declares them again, since nothing else could reach them. A child whose tools list `subagent` and `codemode` does the same. A fork keeps all nine declared and sends its parent's declarations first.
 
 A child whose agent lists `subagent` in `tools`, or sets `allowNestedSubagents`, gets the nine tools (eight when workflow scripts are disabled), with the same definitions as its parent. Any other child gets `subagent_wait` only. In `tools`, `excludeTools` and capability ceilings, the name `subagent` stands for all nine, so agent files don't need to change.
 
@@ -106,7 +120,7 @@ Pi records each tool definition and prompt section a session declares, and decla
 { "disabledFeatures": ["watchdog", "panes", "preflight", "lane-metadata", "gates"] }
 ```
 
-Removes feature groups you do not use. A listed feature's tools are not registered, and its fields are refused with an error naming this setting. The check covers the parent's tools, fanout children's tools, RPC, slash commands, prompt templates, scheduled launches, delegated launches, resumed runs whose saved launch enabled `share`, and workflow `runs.run`/`runs.all`/`runs.lanes` children, which are rejected before they launch. The nine tools' descriptions never change with this setting; only `workflow-scripts` removes a tool from them (`subagent_workflow`). Every `/subagents-guide` page starts with a notice: a topic lists what is disabled, and a section points to the `tool-reference` topic for that list. With `workflow-scripts` disabled, the notice also says to use `tasks` or `options.chain` on `subagent` instead. Nothing is disabled by default. An unknown or duplicate feature name fails config loading rather than silently re-enabling every feature.
+Removes feature groups you do not use. A listed feature's tools are not registered, and its fields are refused with an error naming this setting. The check covers the parent's tools, fanout children's tools, RPC, slash commands, prompt templates, scheduled launches, delegated launches, resumed runs whose saved launch enabled `share`, and workflow `runs.run`/`runs.all`/`runs.lanes` children, which are rejected before they launch. The nine tools' descriptions never change with this setting; only `workflow-scripts` removes a tool from them (`subagent_workflow`). Every `/subagents guide` page starts with a notice: a topic lists what is disabled, and a section points to the `tool-reference` topic for that list. With `workflow-scripts` disabled, the notice also says to use `tasks` or `options.chain` on `subagent` instead. Nothing is disabled by default. An unknown or duplicate feature name fails config loading rather than silently re-enabling every feature.
 
 | Feature | Tools not registered | Fields refused |
 |---|---|---|
@@ -127,7 +141,7 @@ Removes feature groups you do not use. A listed feature's tools are not register
 | `session-sharing` | | `share` in `options` |
 | `workflow-scripts` | `subagent_workflow` | none; `subagent` then takes `tasks` and `options.chain` without a script (see below) |
 
-Disabling a per-call option removes only the per-call override. Configured defaults such as `toolBudget`, `usageBudget`, and `control` in this file still apply, the watchdog still follows its own settings, missions still attach automatically when [`missions`](#missions) enables them, and agents with a `machine` in their definition still run there. `share` is the exception: it has no configured default, so `session-sharing` removes the only path that uploads a session to a GitHub Gist. Operator screens that do not go through the subagent executor, such as `/subagents-admin`, are unchanged. Restart Pi after changing this setting.
+Disabling a per-call option removes only the per-call override. Configured defaults such as `toolBudget`, `usageBudget`, and `control` in this file still apply, the watchdog still follows its own settings, missions still attach automatically when [`missions`](#missions) enables them, and agents with a `machine` in their definition still run there. `share` is the exception: it has no configured default, so `session-sharing` removes the only path that uploads a session to a GitHub Gist. Operator screens that do not go through the subagent executor, such as `/subagents admin`, are unchanged. Restart Pi after changing this setting.
 
 ### Chain and tasks without workflow scripts
 
@@ -183,7 +197,7 @@ With `"summary"`, a tool result looks like this:
 { "enableSlashCommands": false }
 ```
 
-Set to `false` to register none of the pi-subagents slash commands (`/run`, `/subagents`, `/subagents-fleet`, `/subagents-watchdog`, `/prompt-workflow`, and the rest) and no [`foregroundDetachShortcut`](#foregrounddetachshortcut). The subagent tools, RPC, the async widget, and the extension's other features are unchanged. `/subagents-guide`, `/subagents-doctor` and `/subagents-models` go too, and no tool replaces them. Prompt templates whose frontmatter has `chain:` launch through `/prompt-workflow`, so they stop working too. Defaults to `true`. Restart Pi or run `/reload` after changing it.
+Set to `false` to register none of the pi-subagents slash commands (`/run`, `/subagents` and all its subcommands, `/prompt-workflow`, and the inspection bridge) and no [`foregroundDetachShortcut`](#foregrounddetachshortcut). The subagent tools, RPC, the async widget, and the extension's other features are unchanged. `/subagents guide`, `/subagents doctor` and `/subagents models` go too, and no tool replaces them. Prompt templates whose frontmatter has `chain:` launch through `/prompt-workflow`, so they stop working too. Defaults to `true`. Restart Pi or run `/reload` after changing it.
 
 The package's prompt shortcuts, such as `/parallel-review` and `/review-loop`, are Pi prompt templates, not commands, so this setting leaves them alone. The same goes for its `council-mode` skill and built-in agents. To turn them off, use Pi's package filter for prompts and skills and `disableBuiltins` for the agents, in Pi's `settings.json`. This turns off every prompt, the `council-mode` skill and every built-in agent:
 
@@ -319,7 +333,7 @@ Pruned forks keep the normal `parentSession` link, child cwd alignment, and fork
 { "fleetView": false }
 ```
 
-Controls the persistent, navigable FleetView. The default is `true`. Set it to `false` to hide FleetView without disabling status tracking, completion notifications, `/subagents-fleet`, or lifecycle events.
+Controls the persistent, navigable FleetView. The default is `true`. Set it to `false` to hide FleetView without disabling status tracking, completion notifications, `/subagents fleet`, or lifecycle events.
 
 ## `fleetViewPlacement`
 
@@ -342,7 +356,7 @@ Places the persistent FleetView either `"belowEditor"` or `"aboveEditor"`. The d
 }
 ```
 
-Customizes only the full Fleet inspector opened by `/subagents-fleet` or FleetView inspection. It does not change Pi's global keybindings or the compact persistent FleetView.
+Customizes only the full Fleet inspector opened by `/subagents fleet` or FleetView inspection. It does not change Pi's global keybindings or the compact persistent FleetView.
 
 Each action accepts a non-empty array of key strings. Configured actions replace their defaults. Unset actions keep the defaults: `selectUp` is `up`/`k`, `selectDown` is `down`/`j`, `scrollUp` is `K`, `scrollDown` is `J`, `pageUp` is `pageUp`, `pageDown` is `pageDown`, `selectFirst` is `home`, `selectLast` is `end`, `toggleTools` is `x`/`X`/`ctrl+o`, `refresh` is `r`/`R`, `steer` is `s`, `stop` is `D`, `inspect` is `H`, and `close` is `escape`/`ctrl+c`/`q`.
 
@@ -507,7 +521,7 @@ Top-level workflow calls (inline, file-backed, or named) may set a positive safe
 
 Optionally caps the total number of child subagent launches during one parent session, including completed and failed children, parallel task counts, static chain steps, and bounded dynamic fanout children. Sessions are unlimited by default. Set this value to `0` to disable a configured cap. `PI_SUBAGENT_MAX_SPAWNS_PER_SESSION` overrides the config for a process and follows the same positive-cap/zero-unlimited semantics.
 
-`subagent_status`, fleet status, and `/subagents-doctor` show used, effective limit, remaining capacity, grants, and the remaining grant allowance for this budget. After all children settle, the root interactive parent can call `subagent_spawn_budget({ additional: 10 })`, and the user confirms the native prompt. Grants are additive: they never erase cumulative usage, are rejected for unlimited sessions and child/headless callers, and total granted capacity cannot exceed the original configured cap. Compaction remains part of the same logical parent session and does not reset usage or grants; starting a new parent session does.
+`subagent_status`, fleet status, and `/subagents doctor` show used, effective limit, remaining capacity, grants, and the remaining grant allowance for this budget. After all children settle, the root interactive parent can call `subagent_spawn_budget({ additional: 10 })`, and the user confirms the native prompt. Grants are additive: they never erase cumulative usage, are rejected for unlimited sessions and child/headless callers, and total granted capacity cannot exceed the original configured cap. Compaction remains part of the same logical parent session and does not reset usage or grants; starting a new parent session does.
 
 ## `maxSubagentSpawnsPerRun`
 
@@ -543,7 +557,7 @@ A terminal workflow whose controller is gone uses the same policy when async chi
 
 This limit bounds current top-level async load. It is separate from cumulative `maxSubagentSpawnsPerSession`, `maxSubagentSpawnsPerRun`, and `globalConcurrencyLimit`.
 
-`subagent_status`, fleet status, and `/subagents-doctor` show used, effective limit, and remaining active capacity. Static chains and parallel calls fail before creating run artifacts or starting partial work when their declared capacity cannot fit. Later retries or unbounded dynamic work are not guaranteed by that preflight.
+`subagent_status`, fleet status, and `/subagents doctor` show used, effective limit, and remaining active capacity. Static chains and parallel calls fail before creating run artifacts or starting partial work when their declared capacity cannot fit. Later retries or unbounded dynamic work are not guaranteed by that preflight.
 
 ## `scheduledRuns`
 

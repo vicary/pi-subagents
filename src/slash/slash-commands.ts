@@ -18,7 +18,7 @@ import {
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import { findModelInfo, toModelInfo } from "../shared/model-info.ts";
 import { shortenPath } from "../shared/formatters.ts";
-import { canRenderComponents } from "../shared/extension-context.ts";
+import { canRenderComponents, isStaleExtensionContextError } from "../shared/extension-context.ts";
 import { listAsyncRuns, formatAsyncRunProgressLabel, type AsyncRunSummary } from "../runs/background/async-status.ts";
 import { encodeInspectReply, handleInspectRpcArgs, INSPECT_WIDGET_KEY } from "../runs/background/inspect-rpc.ts";
 import { listScheduledRunSummaries } from "../runs/background/scheduled-runs.ts";
@@ -147,6 +147,10 @@ const makeProviderCompletions = (state: SubagentState) => (prefix: string) => {
 		.map((provider) => ({ value: provider, label: provider }));
 };
 
+const nameCompletions = (prefix: string, names: () => readonly string[]) => prefix.includes(" ") ? null : names()
+	.filter((name) => name.startsWith(prefix))
+	.map((name) => ({ value: name, label: name }));
+
 function sendSlashText(pi: ExtensionAPI, text: string): void {
 	pi.sendMessage({ customType: SLASH_TEXT_RESULT_TYPE, content: text, display: true, details: SLASH_TEXT_VIEW_ONLY_DETAILS });
 }
@@ -229,7 +233,7 @@ function stopFallbackText(targets: StopSelectorTarget[]): string {
 		lines.push(`- ${target.label}`);
 		lines.push(`  ${target.detail}`);
 		lines.push(`  ${target.actionLabel}: ${commandForTarget(target)}`);
-		if (target.kind === "async") lines.push(`  slash: /subagents-stop ${target.id}`);
+		if (target.kind === "async") lines.push(`  slash: /subagents stop ${target.id}`);
 	}
 	return lines.join("\n");
 }
@@ -333,21 +337,23 @@ class SubagentsStopSelector implements Component {
 	}
 }
 
-function parseSingleRequiredArg(args: string, usage: string): { ok: true; value: string } | { ok: false; message: string } {
-	const parts = args.trim().split(/\s+/).filter(Boolean);
-	if (parts.length !== 1) return { ok: false, message: usage };
-	return { ok: true, value: parts[0]! };
+/** Runs a command that takes exactly one argument, showing `status` while it works, and posts the lines it returns. */
+async function runSingleArgCommand(pi: ExtensionAPI, ctx: ExtensionContext, args: string, usage: string, status: string, run: (value: string) => Promise<string[]>): Promise<void> {
+	const [value, ...extra] = args.trim().split(/\s+/);
+	if (!value || extra.length > 0) {
+		ctx.ui.notify(usage, "error");
+		return;
+	}
+	try {
+		await withSlashStatus(ctx, `${status} ${value}…`, async () => sendSlashText(pi, (await run(value)).join("\n")));
+	} catch (error) {
+		ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+	}
 }
 
 function getProfileWorkerModel(profile: { subagents?: { agentOverrides?: Record<string, { model?: string }> } }): string | undefined {
 	const model = profile.subagents?.agentOverrides?.worker?.model;
 	return typeof model === "string" && model.trim() ? model.trim() : undefined;
-}
-
-function isStaleExtensionContextError(error: unknown): boolean {
-	return error instanceof Error
-		&& (error.message.includes("This extension ctx is stale")
-			|| error.message.includes("Extension context no longer active"));
 }
 
 function slashHasUI(ctx: ExtensionContext): boolean | undefined {
@@ -605,10 +611,44 @@ function slashRunWorkflowScript(key: string, child: SubagentParamsLike): string 
 	return `return runs.run(${JSON.stringify(key)}, ${JSON.stringify(child)})`;
 }
 
+type SlashCommand = Parameters<ExtensionAPI["registerCommand"]>[1];
+
+function subagentsCommand(commands: ReadonlyMap<string, SlashCommand>): SlashCommand {
+	const items = Array.from(commands, ([name, command]) => ({ value: name, label: name, description: command.description }));
+	return {
+		description: "Open the agent picker or type a space for subcommands",
+		async getArgumentCompletions(prefix) {
+			const input = prefix.trimStart();
+			const separator = input.search(/\s/);
+			if (separator < 0) {
+				const matches = items.filter((item) => item.value.startsWith(input));
+				// While a menu is open, Enter only inserts the selection; a name typed in full should run.
+				return matches.length === 1 && matches[0]!.value === input ? null : matches;
+			}
+			const name = input.slice(0, separator);
+			const args = input.slice(separator).trimStart();
+			const matches = await commands.get(name)?.getArgumentCompletions?.(args);
+			// Pi replaces the entire argument prefix, not just the last word.
+			return matches?.map((item) => ({ ...item, value: `${name} ${item.value}` })) ?? null;
+		},
+		async handler(args, ctx) {
+			const input = args.trim() || "admin";
+			const name = input.split(/\s/, 1)[0]!;
+			const command = commands.get(name);
+			if (!command) {
+				ctx.ui.notify(`Unknown /subagents command '${name}'. To manage an agent, use /subagents admin <agent>.`, "error");
+				return;
+			}
+			await command.handler(input.slice(name.length).trimStart(), ctx);
+		},
+	};
+}
+
 export function registerSlashCommands(
 	pi: ExtensionAPI,
 	state: SubagentState,
 	options: {
+		watchdogCommand?: SlashCommand;
 		fleetKeybindings?: FleetKeybindingsConfig;
 		foregroundDetachShortcut?: string;
 		/** disabledFeatures "workflow-scripts": /run launches its one child directly instead of through a script. */
@@ -646,8 +686,10 @@ export function registerSlashCommands(
 		}
 	};
 
-	pi.registerCommand("subagents", {
-		description: "Administer subagents: inspect metadata and update models, thinking, or prompts",
+	const commands = new Map<string, SlashCommand>();
+	commands.set("admin", {
+		description: "Inspect an agent or edit its model, thinking, or prompt",
+		getArgumentCompletions: makeAgentCompletions(pi, state),
 		handler: async (args, ctx) => {
 			await openSubagentsAdmin(pi, ctx, args);
 		},
@@ -667,10 +709,6 @@ export function registerSlashCommands(
 			if (!state.baseCwd) { ctx.ui.notify("Subagent session cwd is not initialized yet", "error"); return; }
 			const discovered = discoverSlashAgents(pi, state.baseCwd, "both");
 			const resolvedAgent = resolveDiscoveredAgent(agentName, discovered);
-			if (resolvedAgent.diagnostic) {
-				ctx.ui.notify(`Agent '${agentName}' has invalid configuration: ${resolvedAgent.diagnostic.error}`, "error");
-				return;
-			}
 			if (resolvedAgent.error || !resolvedAgent.agent) {
 				ctx.ui.notify(resolvedAgent.error ?? formatUnknownAgentError(agentName, discovered.unknownAgentDiagnosticContext), "error");
 				return;
@@ -691,14 +729,19 @@ export function registerSlashCommands(
 		},
 	});
 
-	pi.registerCommand("subagent-cost", {
+	commands.set("fleet", {
+		description: "Open the live subagent fleet inspector",
+		handler: async (_args, ctx) => showFleet(ctx),
+	});
+
+	commands.set("cost", {
 		description: "Show parent and subagent child usage cost for this session",
 		handler: async (_args, ctx) => {
 			sendSlashText(pi, formatSubagentCostReport(collectSubagentCost(ctx, state)));
 		},
 	});
 
-	pi.registerCommand("subagents-doctor", {
+	commands.set("doctor", {
 		description: "Show subagent diagnostics",
 		handler: async (_args, ctx) => {
 			await runCommand(ctx, { action: "doctor" });
@@ -709,7 +752,7 @@ export function registerSlashCommands(
 		description: "Host integration bridge: answer an async child inspection request with a correlated widget payload (no model turn)",
 		handler: async (args, ctx) => {
 			if (ctx.mode === "tui") {
-				ctx.ui.notify(`Inspection replies are emitted only on RPC surfaces. Use /subagents or ${toolCall("subagent_status", { view: "transcript" })} interactively.`, "info");
+				ctx.ui.notify(`This command is for RPC hosts. Use /subagents fleet or ${toolCall("subagent_status", { view: "transcript" })} here.`, "info");
 				return;
 			}
 			if (!ctx.hasUI) return;
@@ -722,37 +765,30 @@ export function registerSlashCommands(
 		},
 	});
 
-	pi.registerCommand("subagents-guide", {
+	commands.set("guide", {
 		description: "Show a packaged subagents guide topic",
-		getArgumentCompletions: (prefix) => prefix.includes(" ") ? null : SUBAGENT_GUIDE_TOPICS
-			.filter((topic) => topic.startsWith(prefix))
-			.map((topic) => ({ value: topic, label: topic })),
+		getArgumentCompletions: (prefix) => nameCompletions(prefix, () => SUBAGENT_GUIDE_TOPICS),
 		handler: async (args, ctx) => {
 			const topic = args.trim();
 			if (topic.includes(" ")) {
-				ctx.ui.notify("Usage: /subagents-guide [topic]", "error");
+				ctx.ui.notify("Usage: /subagents guide [topic]", "error");
 				return;
 			}
 			await runCommand(ctx, { action: "guide", ...(topic ? { topic } : {}) });
 		},
 	});
 
-	pi.registerCommand("subagents-refine", {
+	commands.set("refine", {
 		description: "Generate a bounded project-local refinement overlay for one subagent",
 		getArgumentCompletions: makeAgentCompletions(pi, state),
 		handler: async (args, ctx) => {
 			const parts = args.trim().split(/\s+/).filter(Boolean);
 			if (parts.length !== 1) {
-				ctx.ui.notify("Usage: /subagents-refine <agent>", "error");
+				ctx.ui.notify("Usage: /subagents refine <agent>", "error");
 				return;
 			}
 			await runCommand(ctx, { action: "refine", agent: parts[0] });
 		},
-	});
-
-	pi.registerCommand("subagents-fleet", {
-		description: "Open the live subagent fleet inspector",
-		handler: async (_args, ctx) => showFleet(ctx),
 	});
 
 	const detachForegroundRun = (args: string, ctx: ExtensionContext): void => {
@@ -769,7 +805,7 @@ export function registerSlashCommands(
 			return;
 		}
 		if (control.mode !== "single") {
-			ctx.ui.notify("/subagents-detach currently supports single-subagent runs only.", "error");
+			ctx.ui.notify("/subagents detach currently supports single-subagent runs only.", "error");
 			return;
 		}
 		if (!control.detach?.()) {
@@ -779,7 +815,7 @@ export function registerSlashCommands(
 		sendSlashText(pi, `Detached foreground run ${control.runId} without terminating its child. Use ${toolCall("subagent_status", { id: control.runId })} or ${toolCall("subagent_wait", { id: control.runId })} to recover the eventual result. This does not daemonize the process or guarantee survival across Pi reload/restart.`);
 	};
 
-	pi.registerCommand("subagents-detach", {
+	commands.set("detach", {
 		description: "Detach the active foreground single-subagent run without terminating it",
 		handler: async (args, ctx) => detachForegroundRun(args, ctx),
 	});
@@ -791,12 +827,12 @@ export function registerSlashCommands(
 		});
 	}
 
-	pi.registerCommand("subagents-stop", {
-		description: "Stop a current-session async subagent run, or one child of it with /subagents-stop <run-id> <child-id>",
+	commands.set("stop", {
+		description: "Stop a background run or one child: stop [run-id] [child-id]",
 		handler: async (args, ctx) => {
 			const [id, childId, ...extra] = args.trim().split(/\s+/).filter(Boolean);
 			if (extra.length > 0) {
-				sendSlashText(pi, "Usage: /subagents-stop [run-id] [child-id]");
+				sendSlashText(pi, "Usage: /subagents stop [run-id] [child-id]");
 				return;
 			}
 			if (id) {
@@ -838,11 +874,11 @@ export function registerSlashCommands(
 		},
 	});
 
-	pi.registerCommand("subagents-steer", {
-		description: "Steer a live async subagent run with a message, or one child of it with --child <child-id>",
+	commands.set("steer", {
+		description: "Steer a background run or one child: steer <run-id> [--child <child-id>] <message>",
 		handler: async (args, ctx) => {
 			const tokens = args.trim().split(/\s+/).filter(Boolean);
-			const usage = "Usage: /subagents-steer <run-id> [--child <child-id>] <message>";
+			const usage = "Usage: /subagents steer <run-id> [--child <child-id>] <message>";
 			const [id, ...rest] = tokens;
 			if (!id || id.startsWith("--")) {
 				sendSlashText(pi, usage);
@@ -909,7 +945,7 @@ export function registerSlashCommands(
 		},
 	});
 
-	pi.registerCommand("subagents-models", {
+	commands.set("models", {
 		description: "Show model mappings for discovered subagents",
 		getArgumentCompletions: makeAgentCompletions(pi, state),
 		handler: async (args, ctx) => {
@@ -920,14 +956,14 @@ export function registerSlashCommands(
 			}
 			const parts = trimmed.split(/\s+/).filter(Boolean);
 			if (parts.length !== 1) {
-				ctx.ui.notify("Usage: /subagents-models [agent-name]", "error");
+				ctx.ui.notify("Usage: /subagents models [agent-name]", "error");
 				return;
 			}
 			await runCommand(ctx, { action: "models", agent: parts[0]! });
 		},
 	});
 
-	pi.registerCommand("subagents-profiles", {
+	commands.set("profiles", {
 		description: "List saved subagent profiles",
 		handler: async (_args, _ctx) => {
 			const profiles = listSubagentProfiles();
@@ -939,162 +975,110 @@ export function registerSlashCommands(
 		},
 	});
 
-	pi.registerCommand("subagents-load-profile", {
+	commands.set("load-profile", {
 		description: "Load a subagent profile into ~/.pi/agent/settings.json",
-		getArgumentCompletions: (prefix) => {
-			if (prefix.includes(" ")) return null;
-			return listSubagentProfiles()
-				.filter((name) => name.startsWith(prefix))
-				.map((name) => ({ value: name, label: name }));
-		},
-		handler: async (args, ctx) => {
-			const parsed = parseSingleRequiredArg(args, "Usage: /subagents-load-profile <name>");
-			if (parsed.ok === false) {
-				ctx.ui.notify(parsed.message, "error");
-				return;
-			}
-			try {
-				await withSlashStatus(ctx, `Loading profile ${parsed.value}…`, async () => {
-					const { profile } = readSubagentProfile(parsed.value);
-					const workerModel = getProfileWorkerModel(profile);
-					const result = applySubagentProfile(parsed.value);
-					const lines = [
-						`Loaded subagent profile: ${parsed.value}`,
-						`Profile: ${result.filePath}`,
-						`Updated: ${result.settingsPath}`,
-					];
+		getArgumentCompletions: (prefix) => nameCompletions(prefix, listSubagentProfiles),
+		handler: (args, ctx) => runSingleArgCommand(pi, ctx, args, "Usage: /subagents load-profile <name>", "Loading profile", async (name) => {
+			const workerModel = getProfileWorkerModel(readSubagentProfile(name).profile);
+			const result = applySubagentProfile(name);
+			const lines = [
+				`Loaded subagent profile: ${name}`,
+				`Profile: ${result.filePath}`,
+				`Updated: ${result.settingsPath}`,
+			];
 
-					if (workerModel && typeof pi.setModel === "function" && typeof ctx.modelRegistry?.find === "function" && typeof ctx.modelRegistry?.getAvailable === "function") {
-						const shouldSwitch = await ctx.ui.confirm(
-							"",
-							`Profile loaded. Also switch this session to the profile worker model?\n\n${workerModel}`,
-						);
-						if (shouldSwitch) {
-							const modelInfo = findModelInfo(workerModel, ctx.modelRegistry.getAvailable().map(toModelInfo));
-							const model = modelInfo ? ctx.modelRegistry.find(modelInfo.provider, modelInfo.id) : undefined;
-							if (!modelInfo || !model) {
-								lines.push(`Could not switch current session model: '${workerModel}' is not available in the current model registry.`);
-							} else {
-								const success = await pi.setModel(model);
-								if (success) lines.push(`Current session model switched to: ${modelInfo.fullId}`);
-								else lines.push(`Could not switch current session model to '${workerModel}': no API key or provider access is available.`);
-							}
-						}
-					} else if (workerModel) {
-						lines.push(`Profile worker model: ${workerModel}`);
+			if (workerModel && typeof pi.setModel === "function" && typeof ctx.modelRegistry?.find === "function" && typeof ctx.modelRegistry?.getAvailable === "function") {
+				const shouldSwitch = await ctx.ui.confirm(
+					"",
+					`Profile loaded. Also switch this session to the profile worker model?\n\n${workerModel}`,
+				);
+				if (shouldSwitch) {
+					const modelInfo = findModelInfo(workerModel, ctx.modelRegistry.getAvailable().map(toModelInfo));
+					const model = modelInfo ? ctx.modelRegistry.find(modelInfo.provider, modelInfo.id) : undefined;
+					if (!modelInfo || !model) {
+						lines.push(`Could not switch current session model: '${workerModel}' is not available in the current model registry.`);
+					} else {
+						const success = await pi.setModel(model);
+						if (success) lines.push(`Current session model switched to: ${modelInfo.fullId}`);
+						else lines.push(`Could not switch current session model to '${workerModel}': no API key or provider access is available.`);
 					}
-
-					sendSlashText(pi, lines.join("\n"));
-				});
-			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+				}
+			} else if (workerModel) {
+				lines.push(`Profile worker model: ${workerModel}`);
 			}
-		},
+			return lines;
+		}),
 	});
 
-	pi.registerCommand("subagents-refresh-provider-models", {
+	commands.set("refresh-provider-models", {
 		description: "Refresh the cached model catalog for one provider",
 		getArgumentCompletions: makeProviderCompletions(state),
 		handler: async (args, ctx) => {
 			const trimmed = args.trim();
 			const force = /(?:^|\s)--force$/.test(trimmed) || /(?:^|\s)force$/.test(trimmed);
 			const withoutForce = trimmed.replace(/(?:^|\s)(?:--force|force)$/, "").trim();
-			const parsed = parseSingleRequiredArg(withoutForce, "Usage: /subagents-refresh-provider-models <provider> [--force]");
-			if (parsed.ok === false) {
-				ctx.ui.notify(parsed.message, "error");
-				return;
-			}
-			try {
-				await withSlashStatus(ctx, `Refreshing provider models for ${parsed.value}…`, async () => {
-					const result = await refreshProviderModelCatalog(pi, ctx, parsed.value, { force, maxAgeDays: DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS });
-					const lines = [
-						"Provider model catalog",
-						`Provider: ${parsed.value}`,
-						`Status: ${result.reused ? "fresh cache reused" : "refreshed"}`,
-						`File: ${result.filePath}`,
-						`Models: ${result.catalog.models.length}`,
-						`Refreshed at: ${result.catalog.refreshedAt}`,
-					];
-					if (result.heuristicFallbackCount > 0) {
-						lines.push(`Warning: ${result.heuristicFallbackCount} model${result.heuristicFallbackCount === 1 ? " was" : "s were"} classified with name heuristics fallback.`);
-					}
-					sendSlashText(pi, lines.join("\n"));
-				});
-			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-			}
+			await runSingleArgCommand(pi, ctx, withoutForce, "Usage: /subagents refresh-provider-models <provider> [--force]", "Refreshing provider models for", async (provider) => {
+				const result = await refreshProviderModelCatalog(pi, ctx, provider, { force, maxAgeDays: DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS });
+				const lines = [
+					"Provider model catalog",
+					`Provider: ${provider}`,
+					`Status: ${result.reused ? "fresh cache reused" : "refreshed"}`,
+					`File: ${result.filePath}`,
+					`Models: ${result.catalog.models.length}`,
+					`Refreshed at: ${result.catalog.refreshedAt}`,
+				];
+				if (result.heuristicFallbackCount > 0) {
+					lines.push(`Warning: ${result.heuristicFallbackCount} model${result.heuristicFallbackCount === 1 ? " was" : "s were"} classified with name heuristics fallback.`);
+				}
+				return lines;
+			});
 		},
 	});
 
-	pi.registerCommand("subagents-generate-profiles", {
+	commands.set("generate-profiles", {
 		description: "Generate <provider>.quota and <provider>.quality subagent profiles",
 		getArgumentCompletions: makeProviderCompletions(state),
-		handler: async (args, ctx) => {
-			const parsed = parseSingleRequiredArg(args, "Usage: /subagents-generate-profiles <provider>");
-			if (parsed.ok === false) {
-				ctx.ui.notify(parsed.message, "error");
-				return;
+		handler: (args, ctx) => runSingleArgCommand(pi, ctx, args, "Usage: /subagents generate-profiles <provider>", "Generating profiles for", async (provider) => {
+			const result = await generateProfilesForProvider(pi, ctx, provider, { maxAgeDays: DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS });
+			const lines = [
+				"Generated subagent profiles",
+				`Provider: ${provider}`,
+				`Catalog: ${result.catalogPath}`,
+				`Quota: ${result.quotaPath}`,
+				`  cheap=${result.quotaModels.cheap}`,
+				`  medium=${result.quotaModels.medium}`,
+				`  strong=${result.quotaModels.strong}`,
+				`Quality: ${result.qualityPath}`,
+				`  cheap=${result.qualityModels.cheap}`,
+				`  medium=${result.qualityModels.medium}`,
+				`  strong=${result.qualityModels.strong}`,
+			];
+			if (result.selectedHeuristicFallbackCount > 0) {
+				lines.push(`Warning: generated profiles depend on heuristic-only classification for ${result.selectedHeuristicFallbackCount} selected model${result.selectedHeuristicFallbackCount === 1 ? "" : "s"}.`);
+			} else if (result.heuristicFallbackCount > 0) {
+				lines.push(`Warning: provider catalog still contains ${result.heuristicFallbackCount} heuristic-classified model${result.heuristicFallbackCount === 1 ? "" : "s"}.`);
 			}
-			try {
-				await withSlashStatus(ctx, `Generating profiles for ${parsed.value}…`, async () => {
-					const result = await generateProfilesForProvider(pi, ctx, parsed.value, { maxAgeDays: DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS });
-					const lines = [
-						"Generated subagent profiles",
-						`Provider: ${parsed.value}`,
-						`Catalog: ${result.catalogPath}`,
-						`Quota: ${result.quotaPath}`,
-						`  cheap=${result.quotaModels.cheap}`,
-						`  medium=${result.quotaModels.medium}`,
-						`  strong=${result.quotaModels.strong}`,
-						`Quality: ${result.qualityPath}`,
-						`  cheap=${result.qualityModels.cheap}`,
-						`  medium=${result.qualityModels.medium}`,
-						`  strong=${result.qualityModels.strong}`,
-					];
-					if (result.selectedHeuristicFallbackCount > 0) {
-						lines.push(`Warning: generated profiles depend on heuristic-only classification for ${result.selectedHeuristicFallbackCount} selected model${result.selectedHeuristicFallbackCount === 1 ? "" : "s"}.`);
-					} else if (result.heuristicFallbackCount > 0) {
-						lines.push(`Warning: provider catalog still contains ${result.heuristicFallbackCount} heuristic-classified model${result.heuristicFallbackCount === 1 ? "" : "s"}.`);
-					}
-					sendSlashText(pi, lines.join("\n"));
-				});
-			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-			}
-		},
+			return lines;
+		}),
 	});
 
-	pi.registerCommand("subagents-check-profile", {
+	commands.set("check-profile", {
 		description: "Check whether a saved profile still points to usable models",
-		getArgumentCompletions: (prefix) => {
-			if (prefix.includes(" ")) return null;
-			return listSubagentProfiles()
-				.filter((name) => name.startsWith(prefix))
-				.map((name) => ({ value: name, label: name }));
-		},
-		handler: async (args, ctx) => {
-			const parsed = parseSingleRequiredArg(args, "Usage: /subagents-check-profile <name>");
-			if (parsed.ok === false) {
-				ctx.ui.notify(parsed.message, "error");
-				return;
-			}
-			try {
-				await withSlashStatus(ctx, `Checking profile ${parsed.value}…`, async () => {
-					const result = await checkSubagentProfile(pi, ctx, parsed.value);
-					const lines = [
-						"Subagent profile check",
-						`Profile: ${result.profileName}`,
-						`File: ${result.filePath}`,
-						"",
-						...result.results.map((entry) => `${entry.agent} → ${entry.model} — registry ${entry.inRegistry ? "ok" : "missing"}; probe ${entry.probe.status}${entry.probe.message ? ` (${entry.probe.message.split(/\r?\n/, 1)[0]})` : ""}`),
-					];
-					sendSlashText(pi, lines.join("\n"));
-				});
-			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-			}
-		},
+		getArgumentCompletions: (prefix) => nameCompletions(prefix, listSubagentProfiles),
+		handler: (args, ctx) => runSingleArgCommand(pi, ctx, args, "Usage: /subagents check-profile <name>", "Checking profile", async (name) => {
+			const result = await checkSubagentProfile(pi, ctx, name);
+			return [
+				"Subagent profile check",
+				`Profile: ${result.profileName}`,
+				`File: ${result.filePath}`,
+				"",
+				...result.results.map((entry) => `${entry.agent} → ${entry.model} — registry ${entry.inRegistry ? "ok" : "missing"}; probe ${entry.probe.status}${entry.probe.message ? ` (${entry.probe.message.split(/\r?\n/, 1)[0]})` : ""}`),
+			];
+		}),
 	});
+
+	if (options.watchdogCommand) commands.set("watchdog", options.watchdogCommand);
+	pi.registerCommand("subagents", subagentsCommand(commands));
 
 	return {
 		dispose: () => {

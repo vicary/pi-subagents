@@ -65,6 +65,7 @@ import { canPreferFork, createForkContextResolver, resolveSubagentLaunchContext 
 import { createPrunedForkSessionWriter } from "../../shared/pruned-fork.ts";
 import { resolveCurrentSessionId } from "../../shared/session-identity.ts";
 import { currentCompletionOwnerId } from "../../shared/completion-owner.ts";
+import { isStaleExtensionContextError } from "../../shared/extension-context.ts";
 import { assertJsonSchemaObject, SUBAGENT_ASYNC_COMPLETE_EVENT } from "../../shared/types.ts";
 import { resolveConfigDefaultTimeoutMs } from "../../extension/config.ts";
 import { applyIntercomBridgeToAgent, INTERCOM_BRIDGE_MARKER, resolveIntercomBridge, resolveIntercomSessionTarget, resolveSubagentIntercomTarget, type IntercomBridgeState } from "../../intercom/intercom-bridge.ts";
@@ -82,7 +83,7 @@ import { normalizeExtensionBindings, type ExtensionBindings } from "../shared/ex
 import { assertRequiredChildExtensionsAdmitted, hasMandatoryRequiredChildExtensions, readRetainedRequiredChildExtensions, resolveRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
 import { capInlineOutput, finalizeSingleOutput, injectSingleOutputInstruction, normalizeSingleOutputOverride, outputPathMappingFromTask, resolveSingleOutputPath, validateFileOnlyOutputMode } from "../shared/single-output.ts";
 import { cleanupStructuredOutputRuntime, createStructuredOutputRuntime } from "../shared/structured-output.ts";
-import { attributeChildUsage, compactForegroundDetails, getSingleResultOutput, PROMPT_REDACTED, readStatus, resolveChildCwd, sumResultsCost, sumResultsUsage, toAgentToolUsage, usageHasValue, type ChildUsageRecorder } from "../../shared/utils.ts";
+import { attributeChildUsage, compactForegroundDetails, compactOptional, getSingleResultOutput, PROMPT_REDACTED, readStatus, resolveChildCwd, sumResultsCost, sumResultsUsage, toAgentToolUsage, usageHasValue, type ChildUsageRecorder } from "../../shared/utils.ts";
 import { discardPreservedWorktrees, formatParallelHandoffError, formatParallelHandoffReference, protectRetainedWorktreeForResume, formatStoredParallelHandoffCleanup, parallelHandoffPath, readParallelHandoffManifest, recordParallelHandoffMerge, recordParallelHandoffSupersession, writeParallelHandoffGroup, writeWorktreeSetupHandoff } from "../shared/parallel-handoff.ts";
 import { summarizeContextModes, type ContextMode, type ContextSummary } from "../shared/context-mode.ts";
 import {
@@ -93,7 +94,7 @@ import {
 	resolveSubagentResultStatus,
 	stripDetailsOutputsForIntercomReceipt,
 } from "../../intercom/result-intercom.ts";
-import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, buildRevivedAsyncTask, readAsyncRecoveryDescriptor, resolveAsyncResumeTarget, resolveAsyncRunLocation, resolveResumeCwd } from "../background/async-resume.ts";
+import { applySteeringRecoveryAgentConfig, asyncReviveRequiresRecoveryDescriptor, readAsyncRecoveryDescriptor, resolveAsyncResumeTarget, resolveAsyncRunLocation, resolveResumeCwd } from "../background/async-resume.ts";
 import { closeSteerInbox, consumeSteerRequests, deliverInterruptRequest, readRevivalBriefs, requestAsyncSteer, watchAsyncControlInbox, type SteerDeliveryMode, type SteerRequest } from "../background/control-channel.ts";
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, updateSteeringTarget, waitForSteeringAction } from "../background/steering.ts";
 import { canQueueRetainedAsyncFollowUp, steerAsyncRun } from "./async-steering-action.ts";
@@ -112,7 +113,7 @@ import { currentRecordedPid } from "../background/boot-id.ts";
 import { resolveAsyncRootResultPath, waitForImportedAsyncRoot } from "../background/chain-root-attachment.ts";
 import { awaitExistingAsyncRun, claimWorkflowAwaitedResult } from "../background/await-async-run.ts";
 import { fallbackResultPayloadPathForSessionRun, resultFilePath, retireResultSnapshot, writeAsyncResultFile } from "../background/result-files.ts";
-import { attachRootChildrenToSteps, createNestedRoute, findNestedControlResult, inheritedNestedParentAddressOf, inheritedNestedRouteOf, nestedRunNotActiveMessage, nestedRunScope, resolveNestedAsyncDir, resolveNestedRoute, retainNestedLookupRoute, snapshotNestedEventFiles, updateForegroundNestedProjection, writeNestedControlRequest, writeNestedEvent, type NestedParentAddress, type NestedRoute, type NestedRunResolutionScope } from "../shared/nested-events.ts";
+import { attachRootChildrenToSteps, createNestedRoute, findNestedControlResult, inheritedNestedParentAddressOf, inheritedNestedRouteOf, nestedRunNotActiveMessage, nestedRunScope, nestedRunSessionFile, resolveNestedAsyncDir, resolveNestedRoute, retainNestedLookupRoute, snapshotNestedEventFiles, updateForegroundNestedProjection, validateNestedSessionFile, writeNestedControlRequest, writeNestedEvent, type NestedParentAddress, type NestedRoute, type NestedRunResolutionScope, type ResolveNestedSource } from "../shared/nested-events.ts";
 import type { ChildRuntimeConfig } from "../shared/child-runtime-config.ts";
 import { resolveSubagentRunId, type ResolvedSubagentRunId } from "../background/run-id-resolver.ts";
 import { closePlacedRunPanes, openPlacedRunPanes } from "../shared/placed-run-panes.ts";
@@ -146,7 +147,7 @@ import { buildWorkflowReceipt, readWorkflowReceipt, workflowReceiptPath, resolve
 import { formatWorkflowKeyRevival, recordWorkflowRevival, withWorkflowRevivals } from "../../workflows/workflow-revival.ts";
 import { upsertHostStep, validHostStepNodes } from "../shared/host-step-status.ts";
 import { assertWorkflowLaneKey, normalizeWorkflowLaneMetadata } from "../shared/lane-metadata.ts";
-import { parseWorkflowChildSummary, workflowChildProgress, workflowChildSummary } from "../../workflows/workflow-child-summary.ts";
+import { isSafeWorkflowChildRunId, parseWorkflowChildSummary, workflowChildProgress, workflowChildSummary } from "../../workflows/workflow-child-summary.ts";
 import { resolveWorkflowChatProgress, type WorkflowChatProgressProjection } from "../../workflows/chat-progress.ts";
 import { annotateWorkflowPreflightTrace, formatWorkflowPreflight, formatWorkflowPreflightWarnings, normalizeWorkflowPreflight, workflowPreflightWarnings } from "../../workflows/workflow-preflight.ts";
 import {
@@ -279,23 +280,6 @@ function omitUndefinedProperties<T extends object>(value: T): UndefinedOmitted<T
 		if (value[key] === undefined) delete value[key];
 	}
 	return value as UndefinedOmitted<T>;
-}
-
-type WithUndefinedOptionals<T extends object> = {
-	[K in keyof T]: {} extends Pick<T, K> ? T[K] | undefined : T[K];
-};
-
-type RequiredKeysAllowingUndefined<T extends object> = {
-	[K in keyof T]-?: {} extends Pick<T, K> ? never : undefined extends T[K] ? K : never;
-}[keyof T];
-
-function compactOptional<T extends object>(
-	value: WithUndefinedOptionals<T> & (RequiredKeysAllowingUndefined<T> extends never ? unknown : never),
-): T {
-	for (const key of Object.keys(value) as Array<keyof T>) {
-		if (value[key] === undefined) delete value[key];
-	}
-	return value as T;
 }
 
 interface TaskParam {
@@ -707,6 +691,24 @@ function trustedSessionRoots(parentSessionFile: string | null, deps: ExecutorDep
 /** Children follow the launching session's trust; hosts older than Pi's trust concept keep Pi's default. */
 function sessionProjectTrust(ctx: ExtensionContext): boolean | undefined {
 	return typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : undefined;
+}
+
+/** What every background launch takes from the session that starts it. */
+function sessionLaunchContext(deps: ExecutorDeps, ctx: ExtensionContext, parentModel: ParentModel | undefined) {
+	return {
+		pi: deps.pi,
+		parentSessionId: ctx.sessionManager.getSessionId() ?? undefined,
+		parentSessionFile: ctx.sessionManager.getSessionFile() ?? undefined,
+		currentModelProvider: parentModel?.provider,
+		parentProviderRegistry: ctx.modelRegistry,
+		currentModel: parentModel,
+		scopedModelIds: scopedModelIdsFromContext(ctx),
+		knownProviders: knownModelProviders(ctx.modelRegistry),
+		modelResponseAliases: deps.config.modelResponseAliases,
+		interactive: ctx.hasUI,
+		permissions: deps.config.permissions,
+		childRuntime: deps.childRuntime,
+	};
 }
 
 /** Pi settings (project, then user) override the global config.json worktree setup hook. */
@@ -1221,11 +1223,6 @@ function emitForegroundLifecycle(pi: ExtensionAPI, input: { runId: string; agent
 	}
 }
 
-function isStaleExtensionContextError(error: unknown): boolean {
-	if (!(error instanceof Error)) return false;
-	return /extension ctx is stale|stale after session replacement or reload/i.test(error.message);
-}
-
 function emitAdvisoryControlEvent(pi: ExtensionAPI, channel: string, payload: unknown): void {
 	try {
 		pi.events.emit(channel, payload);
@@ -1498,21 +1495,10 @@ function appendStepToAsyncChain(input: {
 	const chainSkills = chainSkillInput === false ? [] : (chainSkillInput ?? []);
 	const parentModel = input.parentModel;
 	const asyncCtx = compactOptional<Parameters<typeof executeAsyncSingle>[1]["ctx"]>({
-		pi: input.deps.pi,
+		...sessionLaunchContext(input.deps, input.ctx, parentModel),
 		cwd: input.ctx.cwd,
 		currentSessionId: resolveCurrentSessionId(input.ctx.sessionManager),
-		parentSessionId: input.ctx.sessionManager.getSessionId() ?? undefined,
-		parentSessionFile: input.ctx.sessionManager.getSessionFile() ?? undefined,
-		currentModelProvider: parentModel?.provider,
-		parentProviderRegistry: input.ctx.modelRegistry,
-		currentModel: parentModel,
-		scopedModelIds: scopedModelIdsFromContext(input.ctx),
-		knownProviders: knownModelProviders(input.ctx.modelRegistry),
 		modelScope: discoveredForAppend.modelScope,
-		modelResponseAliases: input.deps.config.modelResponseAliases,
-		interactive: input.ctx.hasUI,
-		permissions: input.deps.config.permissions,
-		childRuntime: input.deps.childRuntime,
 	});
 	// Appended steps run inside the already-running runner, so they must use its launcher (or none).
 	// Checked before building, which can write progress files. A mix is refused by the builder.
@@ -1609,58 +1595,8 @@ function appendStepToAsyncChain(input: {
 	}
 }
 
-function nestedRunSessionFile(run: NestedRunSummary): string | undefined {
-	return run.sessionFile ?? (run.steps?.length === 1 ? run.steps[0]?.sessionFile : undefined);
-}
-
 function nestedRunAgent(run: NestedRunSummary): string | undefined {
 	return run.agent ?? run.agents?.[0] ?? (run.steps?.length === 1 ? run.steps[0]?.agent : undefined);
-}
-
-function pathWithin(base: string, candidate: string): boolean {
-	const resolvedBase = path.resolve(base);
-	const resolvedCandidate = path.resolve(candidate);
-	return resolvedCandidate === resolvedBase || resolvedCandidate.startsWith(`${resolvedBase}${path.sep}`);
-}
-
-type ResolveNestedSource = (id: string) => NestedRunSummary | undefined;
-
-function validateNestedSessionFile(run: NestedRunSummary, trustedSessionRoots: string[], resolveSource: ResolveNestedSource, visited: string[] = []): string {
-	const sessionFile = nestedRunSessionFile(run);
-	if (!sessionFile) throw new Error(`Nested run '${run.id}' does not have a persisted session file to resume from.`);
-	if (path.extname(sessionFile) !== ".jsonl") throw new Error(`Nested run '${run.id}' session file must be a .jsonl file: ${sessionFile}`);
-	const resolved = path.resolve(sessionFile);
-	if (!path.isAbsolute(sessionFile)) throw new Error(`Nested run '${run.id}' session file must be absolute: ${sessionFile}`);
-	if (!fs.existsSync(resolved)) throw new Error(`Nested run '${run.id}' session file does not exist: ${sessionFile}${missingForkCopyNote(resolved)}`);
-	const stat = fs.lstatSync(resolved);
-	if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Nested run '${run.id}' session file is not a regular file: ${sessionFile}`);
-	const realSessionFile = fs.realpathSync(resolved);
-	const trustedRoots = trustedSessionRoots
-		.filter((root) => fs.existsSync(root))
-		.map((root) => fs.realpathSync(root));
-	if (!trustedRoots.some((root) => pathWithin(root, realSessionFile))) {
-		throw new Error(`Nested run '${run.id}' session file is outside trusted nested session roots: ${sessionFile}`);
-	}
-	if (!realSessionFile.split(path.sep).includes(run.id)) {
-		// A resume replacement continues its source's session; accept it only when that source,
-		// resolved in the caller's own scope, is one the caller could resume itself (the states
-		// resolveNestedResumeTarget refuses), validates on its own and owns this same file.
-		const sourceId = run.revivedFrom;
-		const chain = [...visited, run.id];
-		const source = sourceId && chain.length <= 8 && !chain.includes(sourceId) ? resolveSource(sourceId) : undefined;
-		let sourceFile: string | undefined;
-		if (source && source.state !== "running" && source.state !== "queued" && source.state !== "stopped") {
-			try {
-				sourceFile = validateNestedSessionFile(source, trustedSessionRoots, resolveSource, chain);
-			} catch {
-				sourceFile = undefined;
-			}
-		}
-		if (sourceFile !== realSessionFile) {
-			throw new Error(`Nested run '${run.id}' session file is not under that nested run's session directory: ${sessionFile}`);
-		}
-	}
-	return realSessionFile;
 }
 
 export function readNestedRecoveryDescriptor(rootRunId: string, runId: string, agent: string): SteeringRecoveryDescriptor | undefined {
@@ -2008,21 +1944,10 @@ async function resumeExternalJobFollowUp(input: {
 		agentConfig,
 		recoveryAgentConfig: agentConfig,
 		ctx: compactOptional<Parameters<typeof executeAsyncSingle>[1]["ctx"]>({
-			pi: input.deps.pi,
+			...sessionLaunchContext(input.deps, input.ctx, parentModel),
 			cwd: input.requestCwd,
 			currentSessionId,
-			parentSessionId: input.ctx.sessionManager.getSessionId() ?? undefined,
-			parentSessionFile: input.ctx.sessionManager.getSessionFile() ?? undefined,
-			currentModelProvider: parentModel?.provider,
-			parentProviderRegistry: input.ctx.modelRegistry,
-			currentModel: parentModel,
-			scopedModelIds: scopedModelIdsFromContext(input.ctx),
-			knownProviders: knownModelProviders(input.ctx.modelRegistry),
 			modelScope: input.modelScope,
-			modelResponseAliases: input.deps.config.modelResponseAliases,
-			interactive: input.ctx.hasUI,
-			permissions: input.deps.config.permissions,
-			childRuntime: input.deps.childRuntime,
 			projectTrusted: sessionProjectTrust(input.ctx),
 		}),
 		cwd: input.effectiveCwd,
@@ -2338,23 +2263,12 @@ async function resumeAsyncRun(input: {
 			agents,
 			unknownAgentDiagnosticContext,
 			ctx: compactOptional<Parameters<typeof executeAsyncSingle>[1]["ctx"]>({
-				pi: input.deps.pi,
+				...sessionLaunchContext(input.deps, input.ctx, parentModel),
 				cwd: input.requestCwd,
 				currentSessionId: input.deps.state.currentSessionId,
-				parentSessionId: input.ctx.sessionManager.getSessionId() ?? undefined,
-				parentSessionFile: input.ctx.sessionManager.getSessionFile() ?? undefined,
-				currentModelProvider: parentModel?.provider,
-				parentProviderRegistry: input.ctx.modelRegistry,
-				currentModel: parentModel,
-				scopedModelIds: scopedModelIdsFromContext(input.ctx),
-				knownProviders: knownModelProviders(input.ctx.modelRegistry),
 				modelScope,
-				modelResponseAliases: input.deps.config.modelResponseAliases,
 				runnerLaunchers: input.deps.config.runnerLaunchers,
-				interactive: input.ctx.hasUI,
-		permissions: input.deps.config.permissions,
-		childRuntime: input.deps.childRuntime,
-		projectTrusted: sessionProjectTrust(input.ctx),
+				projectTrusted: sessionProjectTrust(input.ctx),
 			}),
 			availableModels,
 			cwd: effectiveCwd,
@@ -2536,30 +2450,19 @@ async function resumeAsyncRun(input: {
 		machine: input.params.machine,
 		// Keep the child's name: its session, status row and pane title, instead of an excerpt of the revival prompt.
 		label: input.params.label ?? revivedChildLabel(target),
-		task: buildRevivedAsyncTask(target as Parameters<typeof buildRevivedAsyncTask>[0], effectiveFollowUp),
-		goal: effectiveFollowUp,
+		task: effectiveFollowUp,
 		agentConfig,
 		recoveryAgentConfig,
 		carriedRequiredLauncher: recoveryDescriptor?.requiredLauncher,
 		ctx: compactOptional<Parameters<typeof executeAsyncSingle>[1]["ctx"]>({
-			pi: input.deps.pi,
+			...sessionLaunchContext(input.deps, input.ctx, parentModel),
 			cwd: input.requestCwd,
 			currentSessionId,
-			parentSessionId: input.ctx.sessionManager.getSessionId() ?? undefined,
-			parentSessionFile: input.ctx.sessionManager.getSessionFile() ?? undefined,
-			currentModelProvider: parentModel?.provider,
-			parentProviderRegistry: input.ctx.modelRegistry,
-			currentModel: parentModel,
-			scopedModelIds: scopedModelIdsFromContext(input.ctx),
-			knownProviders: knownModelProviders(input.ctx.modelRegistry),
 			modelScope,
 			// Absence in the retained contract is meaningful; never acquire current aliases.
 			modelResponseAliases: recoveryDescriptor ? recoveryDescriptor.modelResponseAliases : foregroundContract?.modelResponseAliases,
 			runnerLaunchers: input.deps.config.runnerLaunchers,
-			interactive: input.ctx.hasUI,
-		permissions: input.deps.config.permissions,
-		childRuntime: input.deps.childRuntime,
-		projectTrusted: sessionProjectTrust(input.ctx),
+			projectTrusted: sessionProjectTrust(input.ctx),
 		}),
 		cwd: effectiveCwd,
 		maxOutput: input.params.maxOutput ?? recoveryDescriptor?.maxOutput,
@@ -2845,7 +2748,6 @@ function diagnosticContextFromDiscovery(
 
 function canonicalizeAgentName(name: string, agents: AgentConfig[], diagnostics: AgentDiscoveryDiagnostic[] | undefined, context: UnknownAgentDiagnosticContext): { name?: string; error?: string } {
 	const resolved = resolveDiscoveredAgent(name, { agents, agentDiagnostics: diagnostics });
-	if (resolved.diagnostic) return { error: `Agent '${name}' has invalid configuration: ${resolved.diagnostic.error}` };
 	if (resolved.error) return { error: resolved.error };
 	if (!resolved.agent) return { error: formatUnknownAgentError(name, context) };
 	return { name: resolved.agent.name };
@@ -3824,22 +3726,13 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 	const id = data.asyncRunId;
 	const parentModel = data.parentModel;
 	const asyncCtx = compactOptional<Parameters<typeof executeAsyncSingle>[1]["ctx"]>({
-		pi: deps.pi,
+		...sessionLaunchContext(deps, ctx, parentModel),
 		cwd: ctx.cwd,
 		currentSessionId: data.parentSessionId!,
 		parentSessionId: data.parentPiSessionId,
-		parentSessionFile: ctx.sessionManager.getSessionFile() ?? undefined,
-		currentModelProvider: parentModel?.provider,
-		parentProviderRegistry: ctx.modelRegistry,
-		currentModel: parentModel,
 		scopedModelIds: data.scopedModelIds,
-		knownProviders: knownModelProviders(ctx.modelRegistry),
 		modelScope: data.modelScope,
-		modelResponseAliases: deps.config.modelResponseAliases,
 		runnerLaunchers: deps.config.runnerLaunchers,
-		interactive: ctx.hasUI,
-		permissions: deps.config.permissions,
-		childRuntime: deps.childRuntime,
 		projectTrusted: sessionProjectTrust(ctx),
 	});
 	const availableModels: ModelInfo[] = ctx.modelRegistry.getAvailable().map(toModelInfo);
@@ -4606,6 +4499,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		beginForegroundChild(foregroundControl, omitUndefinedProperties({
 			index: 0,
 			agent: params.agent!,
+			context: (shouldForkAgent(contextPolicy, params.agent!) ? "fork" : "fresh") as "fork" | "fresh",
 			authoredTask,
 			effectivePrompt: task,
 			cwd: singleCwd,
@@ -4948,7 +4842,7 @@ function duplicateSubagentCallResult(params: SubagentParamsLike): AgentToolResul
 	return {
 		content: [{
 			type: "text",
-			text: "Rejected: a subagent call is already in progress. Issue exactly ONE subagent call per turn.",
+			text: "Rejected: a foreground subagent launch is already in progress. Resend only the rejected calls, together in one subagent({ tasks: [...], async: false }) call, or in the background with async:true.",
 		}],
 		isError: true,
 		details: { mode: inferExecutionMode(params), results: [] },
@@ -5198,22 +5092,8 @@ function workflowSteerReceipt(key: string, result: AgentToolResult<Details>): Wo
 const CHILD_SESSION_NOT_RUNNING_YET = "Child session is not running yet.";
 const RUNTIME_REPLACED_STOP_ERROR = "Subagent stopped because the pi-subagents runtime that ran it was replaced (reload or session switch).";
 const MAX_WORKFLOW_RESUME_HINT_BYTES = 1024;
-const MAX_WORKFLOW_CHILD_RUN_ID_BYTES = 256;
 const WORKFLOW_RESUME_HINT_PARENT_STATES = new Set(["complete", "failed", "partial"]);
 const WORKFLOW_STEP_STATES = new Set(["pending", "running", "complete", "completed", "failed", "partial", "paused", "stopped", "rejected"]);
-
-function isSafeWorkflowChildRunId(value: unknown): value is string {
-	if (typeof value !== "string") return false;
-	const runId = value.trim();
-	return value === runId
-		&& Boolean(runId)
-		&& Buffer.byteLength(runId, "utf8") <= MAX_WORKFLOW_CHILD_RUN_ID_BYTES
-		&& path.basename(runId) === runId
-		&& path.win32.basename(runId) === runId
-		&& !/[\\/]/.test(runId)
-		&& !runId.includes("..")
-		&& !/[\u0000-\u001f\u007f]/.test(runId);
-}
 
 function isMissingWorkflowReceiptDiagnostic(error: unknown, workflowRunId: string): error is Error {
 	return error instanceof Error
@@ -6363,10 +6243,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								const index = status.steps?.findIndex((step) => !!step.workflowKey && step.workflowKey === control.workflowKey) ?? -1;
 								return index >= 0 ? `${index} (${control.runId})` : control.runId;
 							});
-							const listed = formatBoundedWorkflowSteeringTargets(
-								targets,
-								`run ${toolCall("subagent_status", { id: workflowRunId })} and use the 0-based index of each "Workflow child" line`,
-							);
+							const listed = formatBoundedWorkflowSteeringTargets(targets, `run ${toolCall("subagent_status", { id: workflowRunId })} and use the 0-based index of each "Workflow child" line`);
 							failWorkflowSteer(request, [0], `workflow has ${liveControls.length} live children; steer one by index instead: ${listed}`);
 							return;
 						}
@@ -7022,10 +6899,11 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 							?? deps.state.activeAsyncCapacity;
 					}
 				});
-				return attachWorkflowMission(withRunFanoutBudget({
+				// No fan-out figure here: the script starts after this reply, so none of its own launches are counted yet.
+				return attachWorkflowMission({
 					content: [{ type: "text", text: `${workflowPreflight ? `${formatWorkflowPreflight(workflowPreflight)}\n\n` : ""}${formatAsyncStartedMessage(`Async workflow [${workflowRunId}]`, ctx.hasUI === true)}` }],
 					details: { mode: "workflow", runId: workflowRunId, toolCallId, asyncId: workflowRunId, asyncDir, results: [], ...(workflowPreflight ? { preflight: workflowPreflight } : {}), workflow: status.workflow, workflowChildren: status.workflowChildren, chatProgress, ...(deps.state.activeAsyncCapacity ? { activeAsyncCapacity: deps.state.activeAsyncCapacity } : {}) },
-				}, workflowFanoutBudget));
+				});
 			}
 			const { workflowScript: _workflowScript, args: _args, action: _action, agent: _agent, task: _task, resume: _resume, tasks: _tasks, chain: _chain, concurrency: _concurrency, async: _async, foregroundOnly: _foregroundOnly, clarify: _clarify, timeoutMs: _timeoutMs, maxRuntimeMs: _maxRuntimeMs, usageBudget: _usageBudget, chatProgress: _chatProgress, missionId: _missionId, mission: _mission, preflight: _preflight, globalConcurrencyLimit: _globalConcurrencyLimit, maxSubagentSpawnsPerRun: _maxSubagentSpawnsPerRun, ...workflowChildDefaults } = requestParams;
 			const workflowOutput = typeof workflowChildDefaults.output === "string" || typeof workflowChildDefaults.output === "boolean" ? workflowChildDefaults.output : undefined;
@@ -8753,7 +8631,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				workflowResumeLaunch.refusal = { code: "digest", reason: `workflow resource '${workflow}' changed since the run started` };
 				return errorResult(workflowResumeLaunch.refusal.reason);
 			}
-			if (!resolved.ok) return Promise.resolve({ content: [{ type: "text", text: resolved.error + scriptTextHint }], isError: true, details: { mode: "workflow", results: [] } });
+			if (!resolved.ok) {
+				const text = resolved.lookup ? resolved.error + scriptTextHint : resolved.error;
+				return Promise.resolve({ content: [{ type: "text", text }], isError: true, details: { mode: "workflow", results: [] } });
+			}
 			const { workflow: _workflow, args: _args, ...withoutResourceInput } = publicParams;
 			// Saved by name: the runs.host permit cannot be saved, so a relaunch resolves the resource again.
 			workflowLaunch = { source: "resource", params: savedWorkflowLaunchParams(publicParams) };

@@ -589,9 +589,24 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 	const terminalStepStatuses = new Set(["complete", "completed", "failed", "paused"]);
 
 	if (state === "running") {
-		if (requestedIndex !== undefined) {
-			if (requestedIndex < 0 || requestedIndex >= stepCount) throw new Error(`Async run '${runId}' has ${stepCount} children. Index ${requestedIndex} is out of range.`);
-			const selectedStep = statusSteps[requestedIndex];
+		const running = statusSteps
+			.map((step, index) => ({ step, index }))
+			.filter(({ step }) => step.status === "running");
+		// A runner publishes its result before its final status, so a run can still say "running" after
+		// its children finished. Its only child then resolves as with index 0, and a run of several
+		// children with none running asks for an index below, as a finished run does.
+		const selectedIndex = requestedIndex ?? (stepCount === 1 ? 0 : undefined);
+		// Before the result is published the runner may still be removing the child's worktree.
+		if (requestedIndex === undefined && selectedIndex === 0 && !result && terminalStepStatuses.has(statusSteps[0]?.status ?? "")) {
+			throw new Error(`Async run '${runId}' child 0 has finished, but the run is still closing. Try again in a moment.`);
+		}
+		if (selectedIndex === undefined && running.length !== 1 && (running.length > 0 || stepCount === 0)) {
+			throw new Error(`Async run '${runId}' has ${running.length} running children. Provide index to choose one.`);
+		}
+		const liveIndex = selectedIndex ?? running[0]?.index;
+		if (liveIndex !== undefined) {
+			if (liveIndex < 0 || liveIndex >= stepCount) throw new Error(`Async run '${runId}' has ${stepCount} children. Index ${liveIndex} is out of range.`);
+			const selectedStep = statusSteps[liveIndex];
 			if (selectedStep?.status === "running") {
 				const capabilityCeiling = recoveryDescriptor ? recoveryDescriptor.capabilityCeiling : intersectSubagentCapabilityCeilings(status?.capabilityCeiling, selectedStep.capabilityCeiling);
 				return {
@@ -601,13 +616,13 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 					state,
 					...(mode ? { mode } : {}),
 					agent: recoveryDescriptor?.agent ?? selectedStep.agent,
-					...(selectedStep.sessionName ?? result?.results?.[requestedIndex]?.sessionName ? { sessionName: selectedStep.sessionName ?? result?.results?.[requestedIndex]?.sessionName } : {}),
-					index: requestedIndex,
+					...(selectedStep.sessionName ?? result?.results?.[liveIndex]?.sessionName ? { sessionName: selectedStep.sessionName ?? result?.results?.[liveIndex]?.sessionName } : {}),
+					index: liveIndex,
 					cwd: status?.cwd ?? result?.cwd,
 					sessionFile: recoveryDescriptor ? recoveryDescriptor.sessionFile : selectedStep.sessionFile ?? status?.sessionFile ?? result?.sessionFile,
 					model: selectedStep.model,
 					thinking: selectedStep.thinking,
-					launchContractDigest: selectedStep.launchContractDigest ?? result?.results?.[requestedIndex]?.launchContractDigest ?? result?.launchContractDigest ?? recoveryDescriptor?.launchContractDigest,
+					launchContractDigest: selectedStep.launchContractDigest ?? result?.results?.[liveIndex]?.launchContractDigest ?? result?.launchContractDigest ?? recoveryDescriptor?.launchContractDigest,
 					...(selectedStep.runner ? { runner: selectedStep.runner } : {}),
 					...(selectedStep.externalJob ? { externalJob: selectedStep.externalJob } : {}),
 					...(capabilityCeiling ? { capabilityCeiling } : {}),
@@ -615,37 +630,9 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 					...(recoveryDescriptor ? { recoveryDescriptor } : {}),
 				};
 			}
-			if (selectedStep?.status === "pending") throw new Error(`Async run '${runId}' child ${requestedIndex} is pending and has not started yet. Wait for it to run or complete before resuming.`);
-			if (selectedStep && !terminalStepStatuses.has(selectedStep.status)) throw new Error(`Async run '${runId}' child ${requestedIndex} is ${selectedStep.status} and cannot be revived yet.`);
-		} else {
-			const running = statusSteps
-				.map((step, index) => ({ step, index }))
-				.filter(({ step }) => step.status === "running");
-			const selected = running.length === 1 ? running[0] : undefined;
-			if (!selected) {
-				throw new Error(`Async run '${runId}' has ${running.length} running children. Provide index to choose one.`);
-			}
-			const capabilityCeiling = recoveryDescriptor ? recoveryDescriptor.capabilityCeiling : intersectSubagentCapabilityCeilings(status?.capabilityCeiling, selected.step.capabilityCeiling);
-			return {
-				kind: "live",
-				runId,
-				asyncDir: location.asyncDir ?? undefined,
-				state,
-				...(mode ? { mode } : {}),
-				agent: recoveryDescriptor?.agent ?? selected.step.agent,
-				...(selected.step.sessionName ?? result?.results?.[selected.index]?.sessionName ? { sessionName: selected.step.sessionName ?? result?.results?.[selected.index]?.sessionName } : {}),
-				index: selected.index,
-				cwd: status?.cwd ?? result?.cwd,
-				sessionFile: recoveryDescriptor ? recoveryDescriptor.sessionFile : selected.step.sessionFile ?? status?.sessionFile ?? result?.sessionFile,
-				model: selected.step.model,
-				thinking: selected.step.thinking,
-				launchContractDigest: selected.step.launchContractDigest ?? result?.results?.[selected.index]?.launchContractDigest ?? result?.launchContractDigest ?? recoveryDescriptor?.launchContractDigest,
-				...(selected.step.runner ? { runner: selected.step.runner } : {}),
-				...(selected.step.externalJob ? { externalJob: selected.step.externalJob } : {}),
-				...(capabilityCeiling ? { capabilityCeiling } : {}),
-				...(selected.step.thinkingCeiling ? { thinkingCeiling: selected.step.thinkingCeiling } : {}),
-				...(recoveryDescriptor ? { recoveryDescriptor } : {}),
-			};
+			if (selectedStep?.status === "pending") throw new Error(`Async run '${runId}' child ${liveIndex} is pending and has not started yet. Wait for it to run or complete before resuming.`);
+			// A stopped child gets the "was stopped" refusal below.
+			if (selectedStep && selectedStep.status !== "stopped" && !terminalStepStatuses.has(selectedStep.status)) throw new Error(`Async run '${runId}' child ${liveIndex} is ${selectedStep.status} and cannot be revived yet.`);
 		}
 	}
 
@@ -653,7 +640,6 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 		throw new Error(`Async run '${runId}' has ${stepCount} children. Provide index to choose one.`);
 	}
 	const index = requestedIndex ?? 0;
-	if (!Number.isInteger(index)) throw new Error(`Async run '${runId}' index must be an integer.`);
 	if (index < 0 || index >= stepCount) throw new Error(`Async run '${runId}' has ${stepCount} children. Index ${index} is out of range.`);
 	const selectedStatusStep = statusSteps[index];
 	if (selectedStatusStep?.status === "stopped" || selectedStatusStep?.stopped === true) {
@@ -742,19 +728,4 @@ export function applySteeringRecoveryAgentConfig(agentConfig: AgentConfig, descr
 		// A missing field says nothing, so the run never loses the agent file's launcher.
 		launcher: descriptor.launcher === undefined ? agentConfig.launcher : descriptor.launcher ?? undefined,
 	};
-}
-
-export function buildRevivedAsyncTask(target: AsyncResumeTarget, message: string): string {
-	return [
-		"You are reviving a previous subagent conversation.",
-		"",
-		`Original run: ${target.runId}`,
-		`Original agent: ${target.agent}`,
-		target.sessionFile ? `Original session file: ${target.sessionFile}` : undefined,
-		"",
-		"Use the stored session context as background. Answer the orchestrator's follow-up below. Do not assume the original child session is still running.",
-		"",
-		"Follow-up:",
-		message,
-	].filter((line): line is string => line !== undefined).join("\n");
 }
