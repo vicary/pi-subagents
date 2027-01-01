@@ -1,8 +1,8 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 3640cef7079b203c84208adfc5c550bb7b24fd36..e51cecd9446084ea3d7d3564032b7fbb8246a6ba 100644
+index 38ad6eff3f2beebca7237ebb48bf62d9b889d13f..f3fa7319646a2134c82a13c0c7aa689b52105f28 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -53,6 +53,8 @@
+@@ -67,6 +67,8 @@
  
  ## [0.91.0] - 2026-12-20
  
@@ -12,7 +12,7 @@ index 3640cef7079b203c84208adfc5c550bb7b24fd36..e51cecd9446084ea3d7d3564032b7fbb
  
  - Your agent gets nine small tools in place of 0.90's one large tool and its skill. Once it delegates, it carries less than a third of the context it did, with every feature kept; rarely used features such as schedules and missions load through Pi's tool search only when needed. If your AGENTS.md, prompts or permission rules name `subagent` or load the `pi-subagents` skill, see the **Breaking** entry under Changed.
 diff --git a/docs/agents.md b/docs/agents.md
-index 404d1e03500e98bc1275c56c0130c51448ea34f7..0f6d7fc875d8663829f172f404f815e1a17f3b0a 100644
+index c5f7e3ea9230d31767f83ef4fca8b2c0fb6b94fe..716f82c60e4a43e20e7c5b77cd35fc4108e68f2a 100644
 --- a/docs/agents.md
 +++ b/docs/agents.md
 @@ -514,7 +514,7 @@ Field notes:
@@ -25,7 +25,7 @@ index 404d1e03500e98bc1275c56c0130c51448ea34f7..0f6d7fc875d8663829f172f404f815e1
  | `acceptance` | Default for single-agent launches: a level such as `checked`, or a YAML map such as `{ level: "none", reason: "lightweight lookup" }`. Explicit call values win; chains and parallel tasks ignore it. It counts as explicit: it can raise the `acceptanceRole` level but lower it only with `level: "none"`, and a failed gate fails the run. |
  | `acceptanceRole` | Optional `read-only` or `writer` role for automatic acceptance inference. When omitted, automatic acceptance uses lightweight attestation; task wording and agent names do not escalate it. This does not grant or revoke tools. With `output`, a `read-only` child is told to return the artifact in its final reply for the runtime to save, instead of writing the file itself. |
 diff --git a/docs/configuration.md b/docs/configuration.md
-index 386a9f88fd8517da90cb0db1d2fb893f0dc8a973..f3f5d99d930ee2aa1ccf1cc3035e0436bcbf171f 100644
+index 59e10f4f51bba5c4c0a45ad28283b06837d35e89..7f82c59f17ae72f9cc43e2a5158f3d3e51b3ca91 100644
 --- a/docs/configuration.md
 +++ b/docs/configuration.md
 @@ -440,17 +440,17 @@ Forces depth-0 internal single, parallel, and chain runs into background mode an
@@ -69,7 +69,7 @@ index 386a9f88fd8517da90cb0db1d2fb893f0dc8a973..f3f5d99d930ee2aa1ccf1cc3035e0436
  
  ## `singleRunOutputBaseDir`
  
-@@ -767,7 +767,7 @@ Controls where subagent artifact files (inputs, outputs, transcripts, metadata)
+@@ -783,7 +783,7 @@ Controls where subagent artifact files (inputs, outputs, transcripts, metadata)
  
  This preference also controls the default workflow artifact directory used by scripted chaining. `"project"` uses `<cwd>/.pi/subagents/chain-runs/`; the directory keeps its legacy name for compatibility. The default `"session"` and `"temp"` use the user-scoped temp workflow artifact directory.
  
@@ -79,7 +79,7 @@ index 386a9f88fd8517da90cb0db1d2fb893f0dc8a973..f3f5d99d930ee2aa1ccf1cc3035e0436
  When a project-scoped launch runs from an npm package directory, pi-subagents warns if package settings can include `.pi/subagents/` in the published package. Add `.pi/subagents/` to `.npmignore` (or `.gitignore` when no `.npmignore` exists), use a `files` allowlist that does not include `.pi/subagents/`, or select `"session"` or `"temp"`.
  
 diff --git a/docs/observability.md b/docs/observability.md
-index c56694dfe7b8af021e7787711f6267565d9c8f3b..ab8de069466e2217e85098e65605ed940570f13f 100644
+index 8b6188830aa467aea2fea3b2ca268a882e3c6ca2..76a14ddc16843f49eb8d6dc8b75b450d868af193 100644
 --- a/docs/observability.md
 +++ b/docs/observability.md
 @@ -4,7 +4,7 @@ Where running subagents show up, how to inspect them, and the files and events t
@@ -92,7 +92,7 @@ index c56694dfe7b8af021e7787711f6267565d9c8f3b..ab8de069466e2217e85098e65605ed94
  A foreground child is a pi session created inside the parent Pi process, not a second `pi` process. A run timeout, tool timeout, interrupt, or stop aborts the child session and disposes it. Detach keeps the session running inside the parent and publishes the same receipt and completion notification as before.
  
 diff --git a/docs/tool-reference.md b/docs/tool-reference.md
-index f3e5a80311c3636edd8efc2ab4c7aacd29480fd6..ab6d30b9a0b2f4a594988fa88afbff097c30c51e 100644
+index 192caecac2c04ec0f39be370d068a27723199d87..be683785685b70d05674de6c4f180d0f6608bc7a 100644
 --- a/docs/tool-reference.md
 +++ b/docs/tool-reference.md
 @@ -55,7 +55,7 @@ subagent({ agent: "worker", task: "Implement the fix", options: { acceptance: {
@@ -105,7 +105,7 @@ index f3e5a80311c3636edd8efc2ab4c7aacd29480fd6..ab6d30b9a0b2f4a594988fa88afbff09
  | `options` | object | - | Rare launch fields: the table below. An unknown key is refused. |
  
 diff --git a/docs/workflows.md b/docs/workflows.md
-index c359883600174b54f4ff3e06daadae15dd46a67f..f6dfb53b6165a49f25535ceebaf96b2470b005b8 100644
+index b3d5a670cdbd16c5e25093402ed1d944304440a1..a31a6ec206c621d7c391a4d3a95fd0d9587ea59d 100644
 --- a/docs/workflows.md
 +++ b/docs/workflows.md
 @@ -477,7 +477,7 @@ known, or for explicit emergency hotfix lanes.
@@ -131,10 +131,10 @@ index a34a29d2ed846418d68b9f106a0115045943bf55..fbb2c58430a999212bf38e6c3391a26d
  const args = process.argv.slice(2);
  const isRemove = args.includes("--remove") || args.includes("-r");
 diff --git a/src/extension/config.ts b/src/extension/config.ts
-index 8b9abb4c02ea79265ad1c9a05f827261e07d3990..090ca48987d8ce0c57504d26e8a14c2fd952fada 100644
+index bc5c21a3842b245a55755fc91cd27aafaced8c3e..d8d8dc5ab3242423c2d8b308b606aa285246aa08 100644
 --- a/src/extension/config.ts
 +++ b/src/extension/config.ts
-@@ -258,7 +258,14 @@ function validateConfig(config: Record<string, unknown>): void {
+@@ -261,7 +261,14 @@ function validateConfig(config: Record<string, unknown>): void {
  	validateRunnerLaunchersConfig(config.runnerLaunchers);
  }
  
@@ -177,7 +177,7 @@ index 292e70387bc549f92c15e3f2f717ec3a6c6a5524..8b70fbd287d866e4540a1cbc0e00ad2b
  	checkpointBeforeDeadlineMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 2_147_483_647, description: "Async single-agent runs only: the runner requests that the child checkpoint and stop this many ms before the run deadline (best-effort; the deadline kill still applies)." })),
  	toolTimeoutMs: Type.Optional(Type.Integer({ minimum: 1, description: "Per-tool deadline (ms); fast builtins default 5m." })),
 diff --git a/src/runs/background/async-execution.ts b/src/runs/background/async-execution.ts
-index 335ab7badb823e5dd1ce7acf2d086e18f5b615c0..86d390c056cfc119f534bab19103c1efef2af588 100644
+index 8435c749d2b3b84cc8939335fb3e52ff5809e66e..5f5b905cb980febd531634a2782942a531381876 100644
 --- a/src/runs/background/async-execution.ts
 +++ b/src/runs/background/async-execution.ts
 @@ -210,7 +210,6 @@ function parentExtensionProviderForChild(ctx: AsyncExecutionContext, disableAmbi
@@ -188,7 +188,7 @@ index 335ab7badb823e5dd1ce7acf2d086e18f5b615c0..86d390c056cfc119f534bab19103c1ef
  
  interface AsyncChainParams extends SubagentWorktreeSetupSettings {
  	chain: ChainStep[];
-@@ -1436,7 +1435,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
+@@ -1448,7 +1447,7 @@ export function buildAsyncRunnerSteps(id: string, params: AsyncRunnerStepBuildPa
  			outputMode: behavior.outputMode,
  			sessionFile,
  			maxSubagentDepth: resolveChildMaxSubagentDepth(maxSubagentDepth, a.maxSubagentDepth),
@@ -233,7 +233,7 @@ index a75d0b8cf8080ab7516660d3748b29818ac60cfe..4fa86115f2a3d1ae728c8b53e2c811b9
  				throw new Error(`Auto-drain timed out after ${timeoutMs}ms with background work still active in session '${sessionId}'.`);
  			}
 diff --git a/src/runs/foreground/subagent-executor.ts b/src/runs/foreground/subagent-executor.ts
-index 4d3cdb34ab04c93746cf703c4828849b2b486991..a38d3ad548e6e9d5b21f14a9842dc653f2f73f2b 100644
+index 0055ef5dbb5694f61906b0410d85b89252d306b9..d45486f95403c11f5ad96c58c035263332d451c7 100644
 --- a/src/runs/foreground/subagent-executor.ts
 +++ b/src/runs/foreground/subagent-executor.ts
 @@ -51,7 +51,7 @@ import {
@@ -245,7 +245,7 @@ index 4d3cdb34ab04c93746cf703c4828849b2b486991..a38d3ad548e6e9d5b21f14a9842dc653
  import { updateActiveRunIndex } from "../background/active-run-index.ts";
  import { steeringReceipt } from "../background/steering.ts";
  import type { WaitExecute } from "../background/wait-tool.ts";
-@@ -3192,8 +3192,6 @@ function validateLaunchOutputSchemaOverrides(params: SubagentParamsLike): string
+@@ -3200,8 +3200,6 @@ function validateLaunchOutputSchemaOverrides(params: SubagentParamsLike): string
  	return undefined;
  }
  
@@ -254,7 +254,7 @@ index 4d3cdb34ab04c93746cf703c4828849b2b486991..a38d3ad548e6e9d5b21f14a9842dc653
  /**
   * Maximum delay a Node.js timer accepts. Values above the 32-bit signed integer
   * ceiling overflow `setTimeout`, which silently clamps the delay to ~1ms and
-@@ -3232,19 +3230,18 @@ export function resolveForegroundTimeout(params: SubagentParamsLike, defaultTime
+@@ -3240,19 +3238,18 @@ export function resolveForegroundTimeout(params: SubagentParamsLike, defaultTime
  
  /**
   * Resolve the effective launch timeout for a single-agent run, applying the
@@ -279,7 +279,7 @@ index 4d3cdb34ab04c93746cf703c4828849b2b486991..a38d3ad548e6e9d5b21f14a9842dc653
  	return resolveForegroundTimeout(params, defaultTimeoutMs);
  }
  
-@@ -5800,7 +5797,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -5812,7 +5809,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  				const overflowError = timerDelayOverflowError(name, value);
  				if (overflowError) return buildRequestedModeError(requestParams, overflowError);
  			}
@@ -288,7 +288,7 @@ index 4d3cdb34ab04c93746cf703c4828849b2b486991..a38d3ad548e6e9d5b21f14a9842dc653
  			const workflowUsageBudget = validateUsageBudgetConfig(requestParams.usageBudget ?? deps.config.usageBudget, requestParams.usageBudget ? "usageBudget" : "config.usageBudget");
  			if (workflowUsageBudget.error) return buildRequestedModeError(requestParams, workflowUsageBudget.error);
  			const workflowCwd = resolveRequestedCwd(parentCwd, requestParams.cwd);
-@@ -8045,6 +8042,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -8057,6 +8054,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  		// blocks are stripped from the inherited transcript by the resolver (they are bound
  		// to the parent session), which is not a reason to disable the child's own reasoning.
  		let sessionRunId: string | undefined;
@@ -296,7 +296,7 @@ index 4d3cdb34ab04c93746cf703c4828849b2b486991..a38d3ad548e6e9d5b21f14a9842dc653
  		let forkSessionsDir: string | undefined;
  		try {
  			assertLaunchableAgentsAllowedBeforeFork();
-@@ -8060,7 +8058,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -8072,7 +8070,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  						if (!sessionRunId) throw new Error("A fork session was requested before the launch's run id was assigned.");
  						return sessionRunId;
  					},
@@ -307,7 +307,7 @@ index 4d3cdb34ab04c93746cf703c4828849b2b486991..a38d3ad548e6e9d5b21f14a9842dc653
  				},
  			);
  			prepareForkSessionForIndex = forkContextResolver.prepareSessionForIndex;
-@@ -8195,7 +8195,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -8207,7 +8207,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  		}
  		// With a configured session directory, fork copies go inside this run's own root, which the
  		// fleet, the inspector and fork cleanup already read; otherwise they stay next to the parent session.
@@ -316,7 +316,7 @@ index 4d3cdb34ab04c93746cf703c4828849b2b486991..a38d3ad548e6e9d5b21f14a9842dc653
  		try {
  			fs.mkdirSync(sessionRoot, { recursive: true });
  		} catch (error) {
-@@ -8207,7 +8207,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
+@@ -8219,7 +8219,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
  				contextPolicy.contextSummary,
  			);
  		}
@@ -383,10 +383,10 @@ index 749fce5a5b56eb57be1bd452ed43ade0e5041a29..85748cfe0af06d61ea9efe249e755233
  			const sessionFile = sourceManager.createBranchedSession(leafId);
  			if (!sessionFile) {
 diff --git a/src/shared/types.ts b/src/shared/types.ts
-index 443d298a6093439e11b30790b9dc7b64bb8d9933..5f3cce8fd586084d0a42220481acf0cbde849a98 100644
+index 611b638ad2166e54df8b68ee1091b44b87d0d0a4..6f17ed9c322e0f910cd92b31c4f84e146a31ccaf 100644
 --- a/src/shared/types.ts
 +++ b/src/shared/types.ts
-@@ -2853,10 +2853,11 @@ export interface ExtensionConfig {
+@@ -2863,10 +2863,11 @@ export interface ExtensionConfig {
  	/** Global cap on simultaneously-running subagent tasks within a single run. Defaults to 20. */
  	globalConcurrencyLimit?: number;
  	/**
@@ -775,7 +775,7 @@ index e03258cfb0eaf8a3632c8997742e19d3fac4b764..bdd131f0e1878784948131a7033d82fe
  		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-fork-user-only-"));
  		try {
 diff --git a/test/unit/pi-coding-agent-dir.test.ts b/test/unit/pi-coding-agent-dir.test.ts
-index 977bfb652712279e7ad615f97eb165eeb9433caf..dd918b378f7bcba72dfea8f8044ce4fd4ae2f89c 100644
+index a4d4a3b490093b885010b815693da307845d2594..443ed8e9624e5fd1d83ceff59f270f17da6d2727 100644
 --- a/test/unit/pi-coding-agent-dir.test.ts
 +++ b/test/unit/pi-coding-agent-dir.test.ts
 @@ -282,7 +282,11 @@ Package skill content.
