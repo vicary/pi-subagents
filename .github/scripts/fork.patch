@@ -1,8 +1,8 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index f74052187ed1622f415704922a67b26b609f6f03..202478a380aa5ecce98fc944bf02605988b029e7 100644
+index f9bed9b96f7d0dd70e295d92e4bd0f4bdeb81d1a..77d38bf892d74e084e989d74840203d830680267 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -70,6 +70,8 @@
+@@ -72,6 +72,8 @@
  
  ## [0.91.0] - 2026-12-20
  
@@ -12,7 +12,7 @@ index f74052187ed1622f415704922a67b26b609f6f03..202478a380aa5ecce98fc944bf026059
  
  - Your agent gets nine small tools in place of 0.90's one large tool and its skill. Once it delegates, it carries less than a third of the context it did, with every feature kept; rarely used features such as schedules and missions load through Pi's tool search only when needed. If your AGENTS.md, prompts or permission rules name `subagent` or load the `pi-subagents` skill, see the **Breaking** entry under Changed.
 diff --git a/docs/agents.md b/docs/agents.md
-index b09e20ebe6f6830a6ceba2e017d00d236610e373..849f4530b4efef57da96a54155fe0c71583c9779 100644
+index e3e62d1a1666262a7cd96a4bfb27c97dda3abbf5..5fec30da75a2afb48ec0aa94d232f05a096473e7 100644
 --- a/docs/agents.md
 +++ b/docs/agents.md
 @@ -514,7 +514,7 @@ Field notes:
