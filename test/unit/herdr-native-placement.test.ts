@@ -10,7 +10,7 @@ import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import type { ChildSession, ChildSessionFactory, ChildSessionLaunch } from "../../src/runs/shared/child-session.ts";
+import { createLazyPlacementFactory, type ChildSession, type ChildSessionFactory, type ChildSessionLaunch } from "../../src/runs/shared/child-session.ts";
 import { boundedHerdrReconnect, BridgeChannel, createPlacementAwareChildSessionFactory, HerdrPiSession, reconnectHerdrPiSession, serializeHerdrPiLaunch, type HerdrRunIdentity } from "../../src/runs/shared/herdr-placed-run.ts";
 import { HERDR_MAX_OWNED_PANES, herdrPaneHost, HerdrPlacedRunOwner, ownsHerdrPane, parseHerdrAgent, parseHerdrCreated, parseHerdrSessionSnapshot, provisionHerdrPane } from "../../src/runs/shared/herdr-pane-host.ts";
 import { herdrPaneAllocationKey, withHerdrPaneAllocationLock } from "../../src/runs/shared/placement-host.ts";
@@ -82,6 +82,94 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 		await factory.create(launch(false)); await factory.create(launch(true));
 		assert.equal(local, 1); assert.equal(remote, 1); assert.equal(seen?.machine?.cwd, "/remote/repo");
 		assert.equal(seen?.cwd, "/remote/repo");
+	});
+
+	describe("when a parent session closes", () => {
+		/** A real pane session whose owner records what reaches the pane; `prompt` decides how the pane takes typed text. */
+		function paneChild(log: string[], prompt: (operation: string) => Promise<void> = async () => {}): HerdrPiSession {
+			let prepared = "";
+			const bridge = { failure: new Promise<never>(() => {}), failed: false, adopt: () => [], async prepare(_id: string, operation: string) { prepared = operation; return {}; }, close() {} } as unknown as BridgeChannel;
+			const host = { async prompt() { log.push(prepared); await prompt(prepared); } };
+			const owner = { identity: { agentName: "pi-a", nativeSessionId: "native" }, connection: {}, host, async cleanup(closePane: boolean) { log.push(closePane ? "pane closed" : "pane left open"); } };
+			return new HerdrPiSession(owner as unknown as HerdrPlacedRunOwner, { async close() {} }, bridge, undefined, undefined, runtime);
+		}
+		const noLocal = { create: async () => child, dispose: async () => {}, disposeForParent: async () => {} };
+		const from = (parentSessionFile: string): ChildSessionLaunch => ({ ...launch(true), parentSessionFile });
+
+		it("stops its working pane children, and leaves finished panes and other sessions' children alone", async () => {
+			const logs: string[][] = [[], [], []]; let next = 0;
+			const factory = createPlacementAwareChildSessionFactory(noLocal, async () => paneChild(logs[next++]!));
+			const working = await factory.create(from("/a.jsonl")), finished = await factory.create(from("/a.jsonl")), other = await factory.create(from("/b.jsonl"));
+			const turn = assert.rejects(working.prompt("task"), /parent session shut down/u);
+			void other.prompt("task").catch(() => {});
+			await finished.dispose();
+			await factory.disposeForParent("/a.jsonl");
+			await turn;
+			assert.deepEqual(logs, [["prompt", "abort", "pane closed"], ["pane left open"], ["prompt"]]);
+			await factory.dispose();
+			assert.deepEqual(logs, [["prompt", "abort", "pane closed"], ["pane left open"], ["prompt", "abort", "pane closed"]]);
+		});
+
+		it("stops every child of the first pane launches, also when the session closes before pane support has loaded", async () => {
+			for (const closeWhileLoading of [false, true]) {
+				const logs: string[][] = [[], []]; let next = 0;
+				const factory = createLazyPlacementFactory(noLocal, async () => {
+					await new Promise((resolve) => setImmediate(resolve));
+					return createPlacementAwareChildSessionFactory(noLocal, async () => paneChild(logs[next++]!));
+				});
+				const creating = Promise.allSettled([factory.create(from("/a.jsonl")), factory.create(from("/a.jsonl"))]);
+				if (!closeWhileLoading) await creating;
+				await factory.disposeForParent("/a.jsonl");
+				await creating;
+				assert.deepEqual(logs, [["abort", "pane closed"], ["abort", "pane closed"]]);
+			}
+		});
+
+		it("still stops children without a pane when pane support fails to load while the session closes", async () => {
+			const closed: Array<string | undefined> = [];
+			const factory = createLazyPlacementFactory({ ...noLocal, disposeForParent: async (parent) => { closed.push(parent); } }, async () => {
+				await new Promise((resolve) => setImmediate(resolve));
+				throw new Error("load failed");
+			});
+			const creating = assert.rejects(factory.create(from("/a.jsonl")), /load failed/u);
+			await factory.disposeForParent("/a.jsonl");
+			await creating;
+			assert.deepEqual(closed, ["/a.jsonl"]);
+		});
+
+		it("closes the pane of a child that doesn't take the stop request", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const log: string[] = [];
+			const factory = createPlacementAwareChildSessionFactory(noLocal, async () => paneChild(log, () => new Promise(() => {})));
+			await factory.create(from("/a.jsonl"));
+			const closed = factory.disposeForParent("/a.jsonl");
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.deepEqual(log, ["abort"]);
+			t.mock.timers.tick(3_000);
+			await closed;
+			assert.deepEqual(log, ["abort", "pane closed"]);
+		});
+
+		it("does not wait forever for a pane that can't be closed", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const stuck: ChildSession = { ...child, dispose: () => new Promise<void>(() => {}) };
+			const factory = createPlacementAwareChildSessionFactory(noLocal, async () => stuck);
+			await factory.create(from("/a.jsonl"));
+			const closed = factory.disposeForParent("/a.jsonl");
+			await new Promise((resolve) => setImmediate(resolve));
+			t.mock.timers.tick(10_000);
+			await closed;
+		});
+
+		it("stops a child whose pane was still starting, before it gets its task", async () => {
+			const log: string[] = []; let started!: (session: ChildSession) => void;
+			const factory = createPlacementAwareChildSessionFactory(noLocal, () => new Promise((resolve) => { started = resolve; }));
+			const creating = factory.create(from("/a.jsonl"));
+			await factory.disposeForParent("/a.jsonl");
+			started(paneChild(log));
+			await assert.rejects(creating, /shut down while the child's pane was starting/u);
+			assert.deepEqual(log, ["abort", "pane closed"]);
+		});
 	});
 
 	it("rejects MCP tool contracts at the public factory boundary before provisioning, and leaves required tools to the remote acknowledgement", async () => { let provisioned = 0; const factory = createPlacementAwareChildSessionFactory({ async create() { return child; }, async dispose() {} }, async () => { provisioned++; return child; }); await assert.rejects(factory.create({ ...launch(true), runtime: { ...runtime, mcpDirectTools: ["mcp_tool"] } }), /MCP direct tools/u); assert.equal(provisioned, 0); await factory.create({ ...launch(true), runtime: { ...runtime, requiredTools: ["read"] } }); assert.equal(provisioned, 1); });
@@ -251,7 +339,7 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 	it("retries the identical start only after a transient rejection and fresh unoccupied pane proof", async () => { const methods: string[] = []; let starts = 0, now = 0; const connection = { client: { async call(method: string, params: unknown) { methods.push(method); if (method === "pane.get") return { type: "pane_info", pane: { pane_id: "pane", workspace_id: "w", tab_id: "t", agent: null, agent_session: null } }; if (++starts === 1) throw new Error("agent target pane pane is not an available shell"); assert.deepEqual(params, { name: "a", kind: "codex", pane_id: "pane", args: ["--sandbox", "read-only"], timeout_ms: 45_000 }); return { type: "agent_started", agent: { terminal_id: "term", pane_id: "pane" } }; } } }, owner = new (HerdrPlacedRunOwner as unknown as new (...args: unknown[]) => HerdrPlacedRunOwner)({ id: "m", target: "host", cwd: "/repo" }, "run", "/tmp/pi-subagents-herdr-owned", connection); owner.owned = { workspaceId: "w", tabId: "t", paneId: "pane" }; const result = await owner.start("codex", "a", ["--sandbox", "read-only"], { timeoutMs: 20, pollMs: 10, clock: { now: () => now, async wait(ms) { now += ms; } } }); assert.deepEqual(methods, ["agent.start", "pane.get", "agent.start"]); assert.equal(starts, 2); assert.deepEqual(result, { terminalId: "term", paneId: "pane", argv: ["codex", "--sandbox", "read-only"] }); });
 	it("does not retry a non-transient start error", async () => { let calls = 0; const connection = { client: { async call() { calls++; throw new Error("permission denied"); } } }, owner = new (HerdrPlacedRunOwner as unknown as new (...args: unknown[]) => HerdrPlacedRunOwner)({ id: "m", target: "host", cwd: "/repo" }, "run", "/tmp/pi-subagents-herdr-owned", connection); owner.owned = { workspaceId: "w", tabId: "t", paneId: "pane" }; await assert.rejects(owner.start("codex", "a", []), /permission denied/u); assert.equal(calls, 1); });
 	it("rejects pane drift or occupation after a transient start rejection", async () => { for (const pane of [{ pane_id: "other", workspace_id: "w", tab_id: "t", agent: null }, { pane_id: "pane", workspace_id: "w", tab_id: "t", agent: "other" }]) { let starts = 0; const connection = { client: { async call(method: string) { if (method === "pane.get") return { type: "pane_info", pane }; starts++; throw new Error("is not an available shell"); } } }, owner = new (HerdrPlacedRunOwner as unknown as new (...args: unknown[]) => HerdrPlacedRunOwner)({ id: "m", target: "host", cwd: "/repo" }, "run", "/tmp/pi-subagents-herdr-owned", connection); owner.owned = { workspaceId: "w", tabId: "t", paneId: "pane" }; await assert.rejects(owner.start("codex", "a", []), /identity changed|became occupied/u); assert.equal(starts, 1); } });
-	it("deadline rejection leaves ownership unset and cleanup closes the unoccupied pane", async () => { let starts = 0, closes = 0, now = 0, removals = 0; const connection = { client: { async call(method: string) { if (method === "agent.start") { starts++; throw new Error("is not an available shell"); } if (method === "pane.get") return { type: "pane_info", pane: { pane_id: "pane", workspace_id: "w", tab_id: "t", agent: null, agent_session: null } }; if (method === "session.snapshot") return { type: "session_snapshot", snapshot: { agents: [] } }; if (method === "pane.close") { closes++; return {}; } throw new Error(method); } }, async close() {} }, owner = new (HerdrPlacedRunOwner as unknown as new (...args: unknown[]) => HerdrPlacedRunOwner)({ id: "m", target: "host", cwd: "/repo" }, "run", "/tmp/pi-subagents-herdr-owned", connection, { shellCommand: () => "", run: () => { removals++; return { status: 0, stdout: "", stderr: "" }; } }); owner.owned = { workspaceId: "w", tabId: "t", paneId: "pane" }; await assert.rejects(owner.start("codex", "a", [], { timeoutMs: 20, pollMs: 10, clock: { now: () => now, async wait(ms) { now += ms; } } }), /startup deadline/u); assert.equal(starts, 3); assert.equal(owner.agentName, undefined); await owner.cleanup(true); assert.equal(closes, 1); assert.equal(removals, 1); });
+	it("deadline rejection leaves ownership unset and cleanup closes the unoccupied pane", async () => { let starts = 0, closes = 0, now = 0, removals = 0; const connection = { client: { async call(method: string) { if (method === "agent.start") { starts++; throw new Error("is not an available shell"); } if (method === "pane.get") return { type: "pane_info", pane: { pane_id: "pane", workspace_id: "w", tab_id: "t", agent: null, agent_session: null } }; if (method === "session.snapshot") return { type: "session_snapshot", snapshot: { agents: [] } }; if (method === "pane.close") { closes++; return {}; } throw new Error(method); } }, async close() {} }, owner = new (HerdrPlacedRunOwner as unknown as new (...args: unknown[]) => HerdrPlacedRunOwner)({ id: "m", target: "host", cwd: "/repo" }, "run", "/tmp/pi-subagents-herdr-owned", connection, { shellCommand: () => "", runAsync: async () => { removals++; return { status: 0, stdout: "", stderr: "" }; } }); owner.owned = { workspaceId: "w", tabId: "t", paneId: "pane" }; await assert.rejects(owner.start("codex", "a", [], { timeoutMs: 20, pollMs: 10, clock: { now: () => now, async wait(ms) { now += ms; } } }), /startup deadline/u); assert.equal(starts, 3); assert.equal(owner.agentName, undefined); await owner.cleanup(true); assert.equal(closes, 1); assert.equal(removals, 1); });
 	it("retries a prompt Herdr refuses because the started agent's name is not registered yet", async () => { const identity = { agentName: "pi-a" } as HerdrRunIdentity; let now = 0; const calls: unknown[] = []; const connection = { client: { async call(method: string, params: unknown) { calls.push([method, params]); if (calls.length === 1) throw new Error("pi-a is not an active named agent"); return {}; } } } as never; await herdrPaneHost.prompt(connection, identity, "/pi-subagents-bridge r1", { clock: { now: () => now, async wait(ms) { now += ms; } } }); assert.deepEqual(calls, [["agent.prompt", { target: "pi-a", text: "/pi-subagents-bridge r1" }], ["agent.wait", { target: "pi-a", until: ["idle", "done"], timeout_ms: 20_000 }], ["agent.prompt", { target: "pi-a", text: "/pi-subagents-bridge r1" }]]); });
 	it("does not retry any other prompt error", async () => { let calls = 0; const connection = { client: { async call() { calls++; throw new Error("permission denied"); } } } as never; await assert.rejects(herdrPaneHost.prompt(connection, { agentName: "pi-a" } as HerdrRunIdentity, "x"), /permission denied/u); assert.equal(calls, 1); });
 	it("gives up on an unregistered agent name at the prompt deadline", async () => { for (const waitFails of [true, false]) { let now = 0, calls = 0; const connection = { client: { async call(method: string) { if (method === "agent.wait") { if (waitFails) throw new Error("agent target pi-a not found"); return {}; } if (++calls > 10) throw new Error("prompt retried without pausing"); throw new Error("pi-a is not an active named agent"); } } } as never; await assert.rejects(herdrPaneHost.prompt(connection, { agentName: "pi-a" } as HerdrRunIdentity, "x", { timeoutMs: 300, pollMs: 100, clock: { now: () => now, async wait(ms) { now += ms; } } }), /not an active named agent/u); assert.equal(calls, 4); } });
@@ -805,7 +893,7 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 	});
 
 	it("cleans common-owner success, startup failure, mismatch, and runtime removal exactly once", async () => {
-		const make = (mode: "exact" | "empty" | "mismatch" | "occupied", removalFails = false) => { const calls: string[] = []; const connection = { endpoint: { socket: "/h", session: null, version: "0.9.0", protocol: 1, compatible: true as const, running: true as const }, socketPath: "/h", client: { async call(method: string) { calls.push(method); if (method === "agent.get") return { type: "agent_info", agent: { terminal_id: mode === "exact" ? "term" : "other", pane_id: mode === "exact" ? "pane" : "elsewhere" } }; if (method === "session.snapshot") return { type: "session_snapshot", snapshot: { agents: mode === "occupied" ? [{ terminal_id: "foreign", pane_id: "pane" }] : [] } }; return {}; }, async subscribe() { return () => {}; } }, async forwardRemoteSocket() { throw new Error("unused"); }, async close() { calls.push("close"); } }; const owner = new (HerdrPlacedRunOwner as unknown as new (...args: unknown[]) => HerdrPlacedRunOwner)({ id: "m", target: "host", cwd: "/repo" }, "run", "/tmp/pi-subagents-herdr-owned", connection, { shellCommand: () => "", run: () => { calls.push("remove"); return removalFails ? { status: 1, stdout: "", stderr: "remove failed" } : { status: 0, stdout: "", stderr: "" }; } }); owner.owned = { workspaceId: "w", tabId: "t", paneId: "pane" }; if (mode !== "empty") { owner.terminalId = "term"; owner.agentName = "agent"; } return { owner, calls }; };
+		const make = (mode: "exact" | "empty" | "mismatch" | "occupied", removalFails = false) => { const calls: string[] = []; const connection = { endpoint: { socket: "/h", session: null, version: "0.9.0", protocol: 1, compatible: true as const, running: true as const }, socketPath: "/h", client: { async call(method: string) { calls.push(method); if (method === "agent.get") return { type: "agent_info", agent: { terminal_id: mode === "exact" ? "term" : "other", pane_id: mode === "exact" ? "pane" : "elsewhere" } }; if (method === "session.snapshot") return { type: "session_snapshot", snapshot: { agents: mode === "occupied" ? [{ terminal_id: "foreign", pane_id: "pane" }] : [] } }; return {}; }, async subscribe() { return () => {}; } }, async forwardRemoteSocket() { throw new Error("unused"); }, async close() { calls.push("close"); } }; const owner = new (HerdrPlacedRunOwner as unknown as new (...args: unknown[]) => HerdrPlacedRunOwner)({ id: "m", target: "host", cwd: "/repo" }, "run", "/tmp/pi-subagents-herdr-owned", connection, { shellCommand: () => "", runAsync: async () => { calls.push("remove"); return removalFails ? { status: 1, stdout: "", stderr: "remove failed" } : { status: 0, stdout: "", stderr: "" }; } }); owner.owned = { workspaceId: "w", tabId: "t", paneId: "pane" }; if (mode !== "empty") { owner.terminalId = "term"; owner.agentName = "agent"; } return { owner, calls }; };
 		for (const mode of ["exact", "empty", "mismatch"] as const) { const { owner, calls } = make(mode); await owner.cleanup(true); await owner.cleanup(true); assert.equal(calls.filter((value) => value === "pane.close").length, 1); assert.equal(calls.filter((value) => value === "remove").length, 1); }
 		const uncertain = make("occupied"); await assert.rejects(uncertain.owner.cleanup(true), /uncertain/u); assert.equal(uncertain.calls.includes("pane.close"), false); assert.equal(uncertain.calls.filter((value) => value === "remove").length, 1);
 		const removal = make("exact", true); const concurrent = await Promise.allSettled([removal.owner.cleanup(true), removal.owner.cleanup(true), removal.owner.cleanup(true)]); assert.equal(concurrent.every((result) => result.status === "rejected" && /remove failed/u.test(String(result.reason))), true); await assert.rejects(removal.owner.cleanup(true), /remove failed/u); assert.equal(removal.calls.filter((value) => value === "pane.close").length, 1); assert.equal(removal.calls.filter((value) => value === "remove").length, 1);
@@ -863,7 +951,7 @@ describe("Windows named-pipe bridge", () => {
 			assert.equal(frame, "echo:ping");
 		} finally {
 			await new Promise<void>((resolve) => server.close(() => resolve()));
-			removePlacedRuntimeDir({} as never, runtimeDir);
+			await removePlacedRuntimeDir({} as never, runtimeDir);
 			assert.equal(fs.existsSync(runtimeDir), false);
 		}
 	});
